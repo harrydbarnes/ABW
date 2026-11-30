@@ -1586,10 +1586,10 @@ fn hide_wrike_tabs(
     for tab_id in to_hide {
         let label = wrike_tab_label(&tab_id)?;
         if let Some(webview) = app.get_webview(&label) {
-            let _ = webview.eval("window.__abwHidePreviewLoading?.();");
             webview
                 .hide()
                 .map_err(|error| format!("Unable to hide the Wrike workspace: {error}"))?;
+            let _ = webview.eval("window.__abwHidePreviewLoading?.();");
             if !suspended_snapshot.contains(&tab_id) {
                 set_native_memory_target_level(&webview, true);
             }

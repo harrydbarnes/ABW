@@ -1341,7 +1341,7 @@
     toast.append(spinner, meta);
     overlay.append(toast);
     document.body.append(overlay);
-    abwPreviewLoadingTimer = window.setTimeout(abwHidePreviewLoading, 6000);
+    abwPreviewLoadingTimer = window.setTimeout(abwHidePreviewLoading, 15000);
   };
   if (!window.__abwPreviewLoadingListeners) {
     document.addEventListener("visibilitychange", () => {
@@ -1412,6 +1412,11 @@
             abwMarkPreviewIntent();
           }
           window.setTimeout(() => {
+            const downloadLink = download.closest("a") || (download.tagName === "A" ? download : null);
+            if (downloadLink) {
+              downloadLink.removeAttribute("target");
+              downloadLink.setAttribute("download", "");
+            }
             download.click();
             if (root !== document) {
               window.setTimeout(() => abwDismissPreviewOverlay(root), 150);
@@ -1476,6 +1481,7 @@
     return null;
   };
   const abwKeepDownloadsInWebview = (event) => {
+    if (!event.isTrusted) return;
     abwScheduleThemeDetect(220);
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
@@ -1502,6 +1508,12 @@
           abwExpectingDownloadUntil = Date.now() + 5000;
           abwMarkPreviewIntent();
           window.setTimeout(() => {
+            const downloadLink =
+              inlineDownload.closest("a") || (inlineDownload.tagName === "A" ? inlineDownload : null);
+            if (downloadLink) {
+              downloadLink.removeAttribute("target");
+              downloadLink.setAttribute("download", "");
+            }
             inlineDownload.click();
           }, 0);
         } else {

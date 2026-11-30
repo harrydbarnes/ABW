@@ -91,6 +91,8 @@ const SheetRow = memo(function SheetRow({
   activeMatchCol,
   selMinCol,
   selMaxCol,
+  selectedCols,
+  focusCol,
 }: {
   row: WorkbookSheet["rows"][number];
   rowIndex: number;
@@ -104,6 +106,8 @@ const SheetRow = memo(function SheetRow({
   activeMatchCol: number;
   selMinCol: number;
   selMaxCol: number;
+  selectedCols: Set<number> | undefined;
+  focusCol: number;
 }) {
   const renderedCells = [];
   for (let cellIndex = startCol; cellIndex < endCol; cellIndex += 1) {
@@ -113,10 +117,14 @@ const SheetRow = memo(function SheetRow({
     }
     const isActiveMatch = cellIndex === activeMatchCol;
     const isMatch = !isActiveMatch && Boolean(matchCols?.has(cellIndex));
-    const isSelected = selMinCol >= 0 && cellIndex >= selMinCol && cellIndex <= selMaxCol;
+    const isSelected =
+      (selMinCol >= 0 && cellIndex >= selMinCol && cellIndex <= selMaxCol) ||
+      Boolean(selectedCols?.has(cellIndex));
+    const isFocused = cellIndex === focusCol;
     const className = [
       isActiveMatch ? "sheet-match active" : isMatch ? "sheet-match" : "",
       isSelected ? "cell-selected" : "",
+      isFocused ? "cell-focus" : "",
     ]
       .filter(Boolean)
       .join(" ");
@@ -168,8 +176,8 @@ export default memo(function SpreadsheetPreview({
   const [sheetLoading, setSheetLoading] = useState(false);
   const [sheetError, setSheetError] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [selection, setSelection] = useState<CellSelection | null>(null);
-  const [copiedNotice, setCopiedNotice] = useState<"tsv" | "csv" | null>(null);
+  const [selectionRanges, setSelectionRanges] = useState<CellSelection[]>([]);
+  const [copiedNotice, setCopiedNotice] = useState<"tsv" | "csv" | "count" | "sum" | "average" | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const deferredQuery = useDeferredValue(findQuery);
@@ -208,7 +216,7 @@ export default memo(function SpreadsheetPreview({
   }, []);
 
   useEffect(() => {
-    setSelection(null);
+    setSelectionRanges([]);
     setCopiedNotice(null);
   }, [active, record.id]);
 
@@ -624,74 +632,146 @@ export default memo(function SpreadsheetPreview({
     });
   }, [activeMatch, activeMatchKey, colOffsets, rowOffsets, zoom]);
 
-  const normalizedBounds = useMemo(() => {
-    if (!selection) {
-      return null;
+  const normalizedRanges = useMemo(
+    () =>
+      selectionRanges.map((range) => ({
+        minRow: Math.min(range.anchor.row, range.focus.row),
+        maxRow: Math.max(range.anchor.row, range.focus.row),
+        minCol: Math.min(range.anchor.col, range.focus.col),
+        maxCol: Math.max(range.anchor.col, range.focus.col),
+      })),
+    [selectionRanges],
+  );
+
+  const singleBounds = normalizedRanges.length === 1 ? normalizedRanges[0] : null;
+  const activeFocus = selectionRanges.length
+    ? selectionRanges[selectionRanges.length - 1].focus
+    : null;
+
+  const multiSelectedColsByRow = useMemo(() => {
+    const byRow = new Map<number, Set<number>>();
+    if (normalizedRanges.length <= 1 || !sheet) {
+      return byRow;
     }
-    return {
-      minRow: Math.min(selection.anchor.row, selection.focus.row),
-      maxRow: Math.max(selection.anchor.row, selection.focus.row),
-      minCol: Math.min(selection.anchor.col, selection.focus.col),
-      maxCol: Math.max(selection.anchor.col, selection.focus.col),
-    };
-  }, [selection]);
+    const maxRowIndex = sheet.rows.length - 1;
+    const maxColIndex = sheet.columns.length - 1;
+    for (const bounds of normalizedRanges) {
+      const rStart = Math.max(0, bounds.minRow);
+      const rEnd = Math.min(maxRowIndex, bounds.maxRow);
+      const cStart = Math.max(0, bounds.minCol);
+      const cEnd = Math.min(maxColIndex, bounds.maxCol);
+      for (let r = rStart; r <= rEnd; r += 1) {
+        let cols = byRow.get(r);
+        if (!cols) {
+          cols = new Set<number>();
+          byRow.set(r, cols);
+        }
+        for (let c = cStart; c <= cEnd; c += 1) {
+          cols.add(c);
+        }
+      }
+    }
+    return byRow;
+  }, [normalizedRanges, sheet]);
 
   const isMultiCellSelection = Boolean(
-    normalizedBounds &&
-      (normalizedBounds.minRow !== normalizedBounds.maxRow ||
-        normalizedBounds.minCol !== normalizedBounds.maxCol),
+    normalizedRanges.length > 1 ||
+      (singleBounds &&
+        (singleBounds.minRow !== singleBounds.maxRow ||
+          singleBounds.minCol !== singleBounds.maxCol)),
   );
 
   const selectionSummary = useMemo(() => {
-    if (!sheet || !normalizedBounds) {
+    if (!sheet || normalizedRanges.length === 0) {
       return null;
     }
     let nonEmptyCount = 0;
     let numericCount = 0;
     let sum = 0;
+    const seenCells = new Set<string>();
+    const rangeLabels: string[] = [];
 
-    for (let r = normalizedBounds.minRow; r <= normalizedBounds.maxRow; r += 1) {
-      const row = sheet.rows[r];
-      for (let c = normalizedBounds.minCol; c <= normalizedBounds.maxCol; c += 1) {
-        const cell = row?.cells[c];
-        const value = cell && !cell.coveredByMerge ? cell.value ?? "" : "";
-        if (value.trim() !== "") {
-          nonEmptyCount += 1;
-          const numeric = parseSpreadsheetNumber(value);
-          if (numeric !== null) {
-            numericCount += 1;
-            sum += numeric;
+    for (const bounds of normalizedRanges) {
+      const startLabel = `${sheet.columns[bounds.minCol]?.label ?? toColumnLabel(bounds.minCol + 1)}${sheet.rows[bounds.minRow]?.index ?? bounds.minRow + 1}`;
+      const endLabel = `${sheet.columns[bounds.maxCol]?.label ?? toColumnLabel(bounds.maxCol + 1)}${sheet.rows[bounds.maxRow]?.index ?? bounds.maxRow + 1}`;
+      rangeLabels.push(startLabel === endLabel ? startLabel : `${startLabel}:${endLabel}`);
+
+      for (let r = bounds.minRow; r <= bounds.maxRow; r += 1) {
+        const row = sheet.rows[r];
+        for (let c = bounds.minCol; c <= bounds.maxCol; c += 1) {
+          const key = `${r}:${c}`;
+          if (seenCells.has(key)) {
+            continue;
+          }
+          seenCells.add(key);
+          const cell = row?.cells[c];
+          const value = cell && !cell.coveredByMerge ? cell.value ?? "" : "";
+          if (value.trim() !== "") {
+            nonEmptyCount += 1;
+            const numeric = parseSpreadsheetNumber(value);
+            if (numeric !== null) {
+              numericCount += 1;
+              sum += numeric;
+            }
           }
         }
       }
     }
 
-    const startLabel = `${sheet.columns[normalizedBounds.minCol]?.label ?? toColumnLabel(normalizedBounds.minCol + 1)}${sheet.rows[normalizedBounds.minRow]?.index ?? normalizedBounds.minRow + 1}`;
-    const endLabel = `${sheet.columns[normalizedBounds.maxCol]?.label ?? toColumnLabel(normalizedBounds.maxCol + 1)}${sheet.rows[normalizedBounds.maxRow]?.index ?? normalizedBounds.maxRow + 1}`;
-
     return {
-      rangeLabel: startLabel === endLabel ? startLabel : `${startLabel}:${endLabel}`,
+      rangeLabel:
+        rangeLabels.length <= 3 ? rangeLabels.join(", ") : `${rangeLabels.length} ranges`,
       nonEmptyCount,
       numericCount,
       sum,
       average: numericCount > 0 ? sum / numericCount : null,
     };
-  }, [normalizedBounds, sheet]);
+  }, [normalizedRanges, sheet]);
 
   const copySelection = useCallback(
     async (format: "tsv" | "csv" = "tsv") => {
-      if (!sheet || !normalizedBounds) {
+      if (!sheet || normalizedRanges.length === 0) {
         return;
       }
       const rows: string[][] = [];
-      for (let r = normalizedBounds.minRow; r <= normalizedBounds.maxRow; r += 1) {
-        const row = sheet.rows[r];
-        const rowValues: string[] = [];
-        for (let c = normalizedBounds.minCol; c <= normalizedBounds.maxCol; c += 1) {
-          const cell = row?.cells[c];
-          rowValues.push(cell && !cell.coveredByMerge ? cell.value ?? "" : "");
+      if (normalizedRanges.length === 1) {
+        const bounds = normalizedRanges[0];
+        for (let r = bounds.minRow; r <= bounds.maxRow; r += 1) {
+          const row = sheet.rows[r];
+          const rowValues: string[] = [];
+          for (let c = bounds.minCol; c <= bounds.maxCol; c += 1) {
+            const cell = row?.cells[c];
+            rowValues.push(cell && !cell.coveredByMerge ? cell.value ?? "" : "");
+          }
+          rows.push(rowValues);
         }
-        rows.push(rowValues);
+      } else {
+        const rowSet = new Set<number>();
+        const colSet = new Set<number>();
+        const selectedSet = new Set<string>();
+        for (const bounds of normalizedRanges) {
+          for (let r = bounds.minRow; r <= bounds.maxRow; r += 1) {
+            rowSet.add(r);
+            for (let c = bounds.minCol; c <= bounds.maxCol; c += 1) {
+              colSet.add(c);
+              selectedSet.add(`${r}:${c}`);
+            }
+          }
+        }
+        const sortedRows = Array.from(rowSet).sort((a, b) => a - b);
+        const sortedCols = Array.from(colSet).sort((a, b) => a - b);
+        for (const r of sortedRows) {
+          const row = sheet.rows[r];
+          rows.push(
+            sortedCols.map((c) => {
+              if (!selectedSet.has(`${r}:${c}`)) {
+                return "";
+              }
+              const cell = row?.cells[c];
+              return cell && !cell.coveredByMerge ? cell.value ?? "" : "";
+            }),
+          );
+        }
       }
       const text =
         format === "csv"
@@ -704,29 +784,106 @@ export default memo(function SpreadsheetPreview({
         // Clipboard API unavailable
       }
     },
-    [normalizedBounds, sheet],
+    [normalizedRanges, sheet],
   );
 
-  const startSelection = useCallback((rowIndex: number, cellIndex: number, shiftKey: boolean) => {
-    isSelectingRef.current = true;
-    const coord = { row: rowIndex, col: cellIndex };
-    setSelection((current) =>
-      shiftKey && current ? { anchor: current.anchor, focus: coord } : { anchor: coord, focus: coord },
-    );
-  }, []);
+  const copySummaryMetric = useCallback(
+    async (metric: "count" | "sum" | "average", text: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopiedNotice(metric);
+      } catch {
+        // Clipboard API unavailable
+      }
+    },
+    [],
+  );
+
+  const scrollCellIntoView = useCallback(
+    (coord: CellCoord) => {
+      const scroller = scrollerRef.current;
+      if (!scroller) {
+        return;
+      }
+      const mounted = scroller.querySelector<HTMLElement>(
+        `td[data-row="${coord.row}"][data-col="${coord.col}"]`,
+      );
+      if (mounted) {
+        mounted.scrollIntoView({ block: "nearest", inline: "nearest" });
+        return;
+      }
+      const scale = zoom / 100;
+      const cellTop = (COLUMN_HEADER_HEIGHT_PX + (rowOffsets[coord.row] ?? 0)) * scale;
+      const cellBottom =
+        (COLUMN_HEADER_HEIGHT_PX + (rowOffsets[coord.row + 1] ?? rowOffsets[coord.row] ?? 0)) * scale;
+      const cellLeft = (ROW_HEADER_WIDTH_PX + (colOffsets[coord.col] ?? 0)) * scale;
+      const cellRight =
+        (ROW_HEADER_WIDTH_PX + (colOffsets[coord.col + 1] ?? colOffsets[coord.col] ?? 0)) * scale;
+      if (cellTop < scroller.scrollTop + COLUMN_HEADER_HEIGHT_PX * scale) {
+        scroller.scrollTop = Math.max(0, cellTop - COLUMN_HEADER_HEIGHT_PX * scale);
+      } else if (cellBottom > scroller.scrollTop + scroller.clientHeight) {
+        scroller.scrollTop = cellBottom - scroller.clientHeight;
+      }
+      if (cellLeft < scroller.scrollLeft + ROW_HEADER_WIDTH_PX * scale) {
+        scroller.scrollLeft = Math.max(0, cellLeft - ROW_HEADER_WIDTH_PX * scale);
+      } else if (cellRight > scroller.scrollLeft + scroller.clientWidth) {
+        scroller.scrollLeft = cellRight - scroller.clientWidth;
+      }
+    },
+    [colOffsets, rowOffsets, zoom],
+  );
+
+  const startSelection = useCallback(
+    (rowIndex: number, cellIndex: number, shiftKey: boolean, ctrlKey: boolean) => {
+      isSelectingRef.current = true;
+      const coord = { row: rowIndex, col: cellIndex };
+      setSelectionRanges((current) => {
+        if (ctrlKey) {
+          const existingSingleIdx = current.findIndex(
+            (range) =>
+              range.anchor.row === coord.row &&
+              range.anchor.col === coord.col &&
+              range.focus.row === coord.row &&
+              range.focus.col === coord.col,
+          );
+          if (existingSingleIdx >= 0 && current.length > 1) {
+            return current.filter((_, idx) => idx !== existingSingleIdx);
+          }
+          return [...current, { anchor: coord, focus: coord }];
+        }
+        if (shiftKey && current.length > 0) {
+          const next = [...current];
+          next[next.length - 1] = {
+            anchor: next[next.length - 1].anchor,
+            focus: coord,
+          };
+          return next;
+        }
+        return [{ anchor: coord, focus: coord }];
+      });
+    },
+    [],
+  );
 
   const extendSelection = useCallback((rowIndex: number, cellIndex: number) => {
     if (!isSelectingRef.current) {
       return;
     }
-    setSelection((current) =>
-      current
-        ? {
-            anchor: current.anchor,
-            focus: { row: rowIndex, col: cellIndex },
-          }
-        : null,
-    );
+    setSelectionRanges((current) => {
+      if (current.length === 0) {
+        return current;
+      }
+      const last = current[current.length - 1];
+      if (last.focus.row === rowIndex && last.focus.col === cellIndex) {
+        return current;
+      }
+      const next = [...current];
+      next[next.length - 1] = {
+        anchor: last.anchor,
+        focus: { row: rowIndex, col: cellIndex },
+      };
+      return next;
+    });
   }, []);
 
   function openFindBar() {
@@ -804,19 +961,50 @@ export default memo(function SpreadsheetPreview({
     });
   }
 
+  function stepCoord(current: CellCoord, dRow: number, dCol: number): CellCoord {
+    if (!sheet || sheet.rows.length === 0 || sheet.columns.length === 0) {
+      return current;
+    }
+    const maxRow = sheet.rows.length - 1;
+    const maxCol = sheet.columns.length - 1;
+    const currentCell = sheet.rows[current.row]?.cells[current.col];
+    let nextRow =
+      dRow > 0
+        ? current.row + (currentCell?.rowSpan ?? 1)
+        : current.row + dRow;
+    let nextCol =
+      dCol > 0
+        ? current.col + (currentCell?.colSpan ?? 1)
+        : current.col + dCol;
+    nextRow = Math.max(0, Math.min(maxRow, nextRow));
+    nextCol = Math.max(0, Math.min(maxCol, nextCol));
+    while (
+      sheet.rows[nextRow]?.cells[nextCol]?.coveredByMerge &&
+      ((dRow < 0 && nextRow > 0) ||
+        (dRow > 0 && nextRow < maxRow) ||
+        (dCol < 0 && nextCol > 0) ||
+        (dCol > 0 && nextCol < maxCol))
+    ) {
+      nextRow = Math.max(0, Math.min(maxRow, nextRow + dRow));
+      nextCol = Math.max(0, Math.min(maxCol, nextCol + dCol));
+    }
+    return { row: nextRow, col: nextCol };
+  }
+
   function handleViewKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     const key = event.key.toLowerCase();
+    const target = event.target;
+    const isTextInput =
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement;
+
     if ((event.ctrlKey || event.metaKey) && !event.altKey && key === "f") {
       event.preventDefault();
       openFindBar();
       return;
     }
     if ((event.ctrlKey || event.metaKey) && !event.altKey && key === "c") {
-      const target = event.target;
-      const isTextInput =
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement;
       const nativeSelection = window.getSelection()?.toString() ?? "";
       if (!isTextInput && !nativeSelection && selectionSummary) {
         event.preventDefault();
@@ -829,10 +1017,70 @@ export default memo(function SpreadsheetPreview({
         event.preventDefault();
         setFindOpen(false);
         setFindQuery("");
-      } else if (selection) {
-        setSelection(null);
+      } else if (selectionRanges.length > 0) {
+        setSelectionRanges([]);
       }
+      return;
     }
+
+    if (isTextInput || !sheet || sheet.rows.length === 0 || sheet.columns.length === 0) {
+      return;
+    }
+
+    let dRow = 0;
+    let dCol = 0;
+    let extend = false;
+    let jumpTarget: CellCoord | null = null;
+    const current = activeFocus ?? { row: 0, col: 0 };
+    const maxRow = sheet.rows.length - 1;
+    const maxCol = sheet.columns.length - 1;
+
+    if (event.key === "ArrowUp") {
+      dRow = -1;
+      extend = event.shiftKey;
+    } else if (event.key === "ArrowDown") {
+      dRow = 1;
+      extend = event.shiftKey;
+    } else if (event.key === "ArrowLeft") {
+      dCol = -1;
+      extend = event.shiftKey;
+    } else if (event.key === "ArrowRight") {
+      dCol = 1;
+      extend = event.shiftKey;
+    } else if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      dCol = event.shiftKey ? -1 : 1;
+    } else if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      dRow = event.shiftKey ? -1 : 1;
+    } else if (event.key === "Home") {
+      jumpTarget = {
+        row: event.ctrlKey || event.metaKey ? 0 : current.row,
+        col: 0,
+      };
+      extend = event.shiftKey;
+    } else if (event.key === "End") {
+      jumpTarget = {
+        row: event.ctrlKey || event.metaKey ? maxRow : current.row,
+        col: maxCol,
+      };
+      extend = event.shiftKey;
+    } else {
+      return;
+    }
+
+    event.preventDefault();
+    const nextCoord = jumpTarget ?? stepCoord(current, dRow, dCol);
+    setSelectionRanges((prev) => {
+      if (extend && prev.length > 0) {
+        const updated = [...prev];
+        updated[updated.length - 1] = {
+          anchor: updated[updated.length - 1].anchor,
+          focus: nextCoord,
+        };
+        return updated;
+      }
+      return [{ anchor: nextCoord, focus: nextCoord }];
+    });
+    window.requestAnimationFrame(() => scrollCellIntoView(nextCoord));
   }
 
   if (problem) {
@@ -1020,10 +1268,19 @@ export default memo(function SpreadsheetPreview({
                 if (!cell) {
                   return;
                 }
+                if (event.shiftKey || event.ctrlKey || event.metaKey) {
+                  event.preventDefault();
+                }
+                containerRef.current?.focus({ preventScroll: true });
                 const rowIndex = Number(cell.dataset.row);
                 const cellIndex = Number(cell.dataset.col);
                 if (Number.isFinite(rowIndex) && Number.isFinite(cellIndex)) {
-                  startSelection(rowIndex, cellIndex, event.shiftKey);
+                  startSelection(
+                    rowIndex,
+                    cellIndex,
+                    event.shiftKey,
+                    event.ctrlKey || event.metaKey,
+                  );
                 }
               }}
               onMouseOver={(event) => {
@@ -1048,24 +1305,26 @@ export default memo(function SpreadsheetPreview({
               ) : null}
               {sheet.rows.slice(startRow, endRow).map((row, offset) => {
                 const rowIndex = startRow + offset;
-                const inSelectedRow = Boolean(
-                  normalizedBounds &&
-                    rowIndex >= normalizedBounds.minRow &&
-                    rowIndex <= normalizedBounds.maxRow,
+                const inSingleRow = Boolean(
+                  singleBounds &&
+                    rowIndex >= singleBounds.minRow &&
+                    rowIndex <= singleBounds.maxRow,
                 );
                 return (
                   <SheetRow
                     activeMatchCol={activeMatch?.row === rowIndex ? activeMatch.col : -1}
                     columns={sheet.columns}
                     endCol={endCol}
+                    focusCol={activeFocus?.row === rowIndex ? activeFocus.col : -1}
                     key={row.index}
                     leftSpacerWidth={leftSpacerWidth}
                     matchCols={matchesByRow.get(rowIndex)}
                     rightSpacerWidth={rightSpacerWidth}
                     row={row}
                     rowIndex={rowIndex}
-                    selMaxCol={inSelectedRow && normalizedBounds ? normalizedBounds.maxCol : -1}
-                    selMinCol={inSelectedRow && normalizedBounds ? normalizedBounds.minCol : -1}
+                    selMaxCol={inSingleRow && singleBounds ? singleBounds.maxCol : -1}
+                    selMinCol={inSingleRow && singleBounds ? singleBounds.minCol : -1}
+                    selectedCols={multiSelectedColsByRow.get(rowIndex)}
                     startCol={startCol}
                     stylesPalette={stylesPalette}
                   />
@@ -1101,12 +1360,53 @@ export default memo(function SpreadsheetPreview({
         <div className="sheet-status-bar" role="status" aria-live="polite">
           <div className="sheet-status-metrics">
             <span className="sheet-range-pill">{selectionSummary.rangeLabel}</span>
-            <span>Count: <strong>{selectionSummary.nonEmptyCount}</strong></span>
+            <button
+              className={`sheet-metric-btn ${copiedNotice === "count" ? "copied" : ""}`}
+              onClick={() =>
+                void copySummaryMetric("count", String(selectionSummary.nonEmptyCount))
+              }
+              title="Click to copy count"
+              type="button"
+            >
+              Count:{" "}
+              <strong>
+                {copiedNotice === "count" ? "Copied!" : selectionSummary.nonEmptyCount}
+              </strong>
+            </button>
             {selectionSummary.numericCount > 0 ? (
               <>
-                <span>Sum: <strong>{formatSummaryNumber(selectionSummary.sum)}</strong></span>
+                <button
+                  className={`sheet-metric-btn ${copiedNotice === "sum" ? "copied" : ""}`}
+                  onClick={() =>
+                    void copySummaryMetric("sum", formatSummaryNumber(selectionSummary.sum))
+                  }
+                  title="Click to copy sum"
+                  type="button"
+                >
+                  Sum:{" "}
+                  <strong>
+                    {copiedNotice === "sum" ? "Copied!" : formatSummaryNumber(selectionSummary.sum)}
+                  </strong>
+                </button>
                 {selectionSummary.average !== null ? (
-                  <span>Average: <strong>{formatSummaryNumber(selectionSummary.average)}</strong></span>
+                  <button
+                    className={`sheet-metric-btn ${copiedNotice === "average" ? "copied" : ""}`}
+                    onClick={() =>
+                      void copySummaryMetric(
+                        "average",
+                        formatSummaryNumber(selectionSummary.average!),
+                      )
+                    }
+                    title="Click to copy average"
+                    type="button"
+                  >
+                    Average:{" "}
+                    <strong>
+                      {copiedNotice === "average"
+                        ? "Copied!"
+                        : formatSummaryNumber(selectionSummary.average)}
+                    </strong>
+                  </button>
                 ) : null}
               </>
             ) : null}
