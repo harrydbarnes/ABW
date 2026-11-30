@@ -17,7 +17,11 @@ import type {
   WorkbookSheet,
 } from "../../types";
 import { loadSpreadsheetImages, loadSpreadsheetSheet } from "../../lib/desktop";
-import { loadCachedSpreadsheetPreview, toColumnLabel } from "./previewCache";
+import {
+  loadCachedSpreadsheetPreview,
+  toColumnLabel,
+  updateCachedSpreadsheetPreview,
+} from "./previewCache";
 import {
   formatSelectionAsCsv,
   formatSummaryNumber,
@@ -291,16 +295,15 @@ export default memo(function SpreadsheetPreview({
           setSheetLoading(false);
           return;
         }
-        setPreview((current) => {
-          if (!current) {
-            return current;
-          }
-          current.sheets[targetSheetIndex] = loaded;
-          return {
-            ...current,
-            sheets: [...current.sheets],
-          };
-        });
+        const nextSheets = preview.sheets.map((item, idx) =>
+          idx === targetSheetIndex ? loaded : item,
+        );
+        const nextPreview: WorkbookPreview = {
+          ...preview,
+          sheets: nextSheets,
+        };
+        updateCachedSpreadsheetPreview(record.id, nextPreview);
+        setPreview(nextPreview);
         setSheetLoading(false);
       })
       .catch((error: unknown) => {

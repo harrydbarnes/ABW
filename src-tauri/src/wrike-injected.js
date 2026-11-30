@@ -629,6 +629,8 @@
     return "";
   };
   let abwLastFullReportAt = 0;
+  let abwLastTaskInboxAt = 0;
+  let abwTaskInboxTimer = 0;
   let abwLastThemeEmitAt = 0;
   let abwPendingThemeCandidate = null;
   let abwPendingThemeHits = 0;
@@ -648,6 +650,45 @@
       return window.__abwLastDetectedWrikeTheme || null;
     }
     abwLastFullReportAt = now;
+    abwReportTaskAndInbox(force);
+    const detected = abwDetectWrikeThemeFromDom();
+    if (!detected) return null;
+    if (window.__abwLastDetectedWrikeTheme === detected) {
+      abwPendingThemeCandidate = null;
+      abwPendingThemeHits = 0;
+      if (!force) {
+        return detected;
+      }
+    } else if (
+      !force &&
+      typeof window.__abwLastDetectedWrikeTheme === "string" &&
+      abwLastThemeEmitAt > 0 &&
+      now - abwLastThemeEmitAt < 1500
+    ) {
+      if (abwPendingThemeCandidate === detected) {
+        abwPendingThemeHits += 1;
+      } else {
+        abwPendingThemeCandidate = detected;
+        abwPendingThemeHits = 1;
+      }
+      if (abwPendingThemeHits < 2 || now - abwLastThemeEmitAt < 1500) {
+        abwScheduleThemeDetect(450);
+        return window.__abwLastDetectedWrikeTheme;
+      }
+    }
+    abwPendingThemeCandidate = null;
+    abwPendingThemeHits = 0;
+    abwLastThemeEmitAt = now;
+    window.__abwLastDetectedWrikeTheme = detected;
+    abwEmitScheme(`abw-theme://detected?theme=${encodeURIComponent(detected)}`);
+    return detected;
+  };
+  const abwReportTaskAndInbox = (force = false) => {
+    if (abwAutoDownload || !abwIsWrikeHost() || (!force && document.hidden)) return;
+    if (document.readyState && document.readyState !== "complete") return;
+    const now = Date.now();
+    if (!force && now - abwLastTaskInboxAt < 150) return;
+    abwLastTaskInboxAt = now;
     const activeTaskTitle = abwDetectActiveTaskTitle();
     if (window.__abwLastActiveTaskTitle !== activeTaskTitle) {
       const wasUnset = typeof window.__abwLastActiveTaskTitle === "undefined";
@@ -717,37 +758,13 @@
         }
       }
     }
-    const detected = abwDetectWrikeThemeFromDom();
-    if (!detected) return null;
-    if (window.__abwLastDetectedWrikeTheme === detected) {
-      abwPendingThemeCandidate = null;
-      abwPendingThemeHits = 0;
-      if (!force) {
-        return detected;
-      }
-    } else if (
-      !force &&
-      typeof window.__abwLastDetectedWrikeTheme === "string" &&
-      abwLastThemeEmitAt > 0 &&
-      now - abwLastThemeEmitAt < 1500
-    ) {
-      if (abwPendingThemeCandidate === detected) {
-        abwPendingThemeHits += 1;
-      } else {
-        abwPendingThemeCandidate = detected;
-        abwPendingThemeHits = 1;
-      }
-      if (abwPendingThemeHits < 2 || now - abwLastThemeEmitAt < 1500) {
-        abwScheduleThemeDetect(450);
-        return window.__abwLastDetectedWrikeTheme;
-      }
-    }
-    abwPendingThemeCandidate = null;
-    abwPendingThemeHits = 0;
-    abwLastThemeEmitAt = now;
-    window.__abwLastDetectedWrikeTheme = detected;
-    abwEmitScheme(`abw-theme://detected?theme=${encodeURIComponent(detected)}`);
-    return detected;
+  };
+  const abwScheduleTaskAndInbox = (delay = 80) => {
+    if (abwAutoDownload || !abwIsWrikeHost() || document.hidden || abwTaskInboxTimer) return;
+    abwTaskInboxTimer = window.setTimeout(() => {
+      abwTaskInboxTimer = 0;
+      abwReportTaskAndInbox(false);
+    }, delay);
   };
   const abwScheduleThemeDetect = (delay = 80) => {
     if (abwAutoDownload || !abwIsWrikeHost() || document.hidden || abwThemeDetectTimer) return;
@@ -798,7 +815,6 @@
           applySpellCheckToNode(node);
         }
       }
-      abwScheduleThemeDetect(450);
     }, 150);
   };
   const findEditable = (element) => {
@@ -1592,8 +1608,13 @@
       abwSpellApplyTimer = 0;
       abwPendingSpellNodes.clear();
       window.clearTimeout(abwThemeDetectTimer);
+      abwThemeDetectTimer = 0;
+      window.clearTimeout(abwTaskInboxTimer);
+      abwTaskInboxTimer = 0;
       window.clearTimeout(abwSchemeDrainTimer);
       abwSchemeDrainTimer = 0;
+      window.clearInterval(inboxPollTimer);
+      window.clearInterval(themePollTimer);
       if (abwCornerRafId) {
         window.cancelAnimationFrame(abwCornerRafId);
         abwCornerRafId = 0;
@@ -1656,16 +1677,31 @@
     const handleTransitionEndCornerSync = () => {
       abwScheduleCornerSync();
     };
+    const handleNavigationTaskSync = () => {
+      abwScheduleTaskAndInbox(250);
+    };
+    const handleVisibilityTaskSync = () => {
+      if (!document.hidden) {
+        abwScheduleTaskAndInbox(80);
+      }
+    };
     window.addEventListener("load", () => abwScheduleThemeDetect(120), { once: true });
     window.addEventListener("resize", handleResizeCornerSync);
+    window.addEventListener("hashchange", handleNavigationTaskSync);
+    window.addEventListener("popstate", handleNavigationTaskSync);
+    window.addEventListener("focus", handleVisibilityTaskSync);
+    document.addEventListener("visibilitychange", handleVisibilityTaskSync);
     document.addEventListener("pointerdown", handlePointerDownCornerSync, { passive: true, capture: true });
     document.addEventListener("pointermove", handlePointerMoveCornerSync, { passive: true, capture: true });
     document.addEventListener("pointerup", handlePointerUpCornerSync, { passive: true, capture: true });
     document.addEventListener("pointercancel", handlePointerUpCornerSync, { passive: true, capture: true });
     document.addEventListener("transitionend", handleTransitionEndCornerSync, true);
     const inboxPollTimer = window.setInterval(() => {
-      if (!document.hidden) abwScheduleThemeDetect(80);
+      if (!document.hidden) abwScheduleTaskAndInbox(80);
     }, 8000);
+    const themePollTimer = window.setInterval(() => {
+      if (!document.hidden) abwScheduleThemeDetect(80);
+    }, 60000);
     const handleWindowBlur = () => {
       closeDictionaryMenu();
       const active = document.activeElement;

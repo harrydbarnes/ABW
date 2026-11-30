@@ -51,6 +51,10 @@
   button.className = 'abw-check-po-btn';
   button.textContent = 'Check PO';
   let panel;
+  let cachedAnchor = null;
+  let cachedPanel = null;
+  let lastHref = '';
+  let panelCleanup = null;
   let lastBooking = '';
   let pendingId;
   let pendingTimer = 0;
@@ -124,6 +128,34 @@
   const labels = {client:'Client Code', product:'Product Code', po:'PO Number', total:'Total PO value', plan:'Media plan budget (Total cost to client)', start:'Campaign Start Date', end:'Campaign End Date', media:'Media code', channel:'Channel-GRM-GBR-MCM-Digital Ops'};
   const actionSelector = 'button,[role="button"],[title],[aria-label],[data-test-id],[data-testid]';
   const name = el => ['aria-label','title','data-test-id','data-testid'].map(a => el.getAttribute(a) || '').concat((el.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.textContent || '')).join(' ');
+  const panelObserver = new MutationObserver(() => {
+    if (cachedPanel?.isConnected) {
+      schedule();
+    }
+  });
+  function onPanelFieldChange() {
+    lastPanelFingerprint = '';
+    schedule();
+  }
+  function bindCachedPanel(nextAnchor, nextPanel) {
+    if (cachedAnchor === nextAnchor && cachedPanel === nextPanel && lastHref === location.href) {
+      return;
+    }
+    panelCleanup?.();
+    panelCleanup = null;
+    cachedAnchor = nextAnchor;
+    cachedPanel = nextPanel;
+    lastHref = nextPanel ? location.href : '';
+    if (!nextPanel) return;
+    panelObserver.observe(nextPanel, { childList: true, subtree: true, characterData: true });
+    nextPanel.addEventListener('input', onPanelFieldChange, true);
+    nextPanel.addEventListener('change', onPanelFieldChange, true);
+    panelCleanup = () => {
+      panelObserver.disconnect();
+      nextPanel.removeEventListener('input', onPanelFieldChange, true);
+      nextPanel.removeEventListener('change', onPanelFieldChange, true);
+    };
+  }
   function sync() {
     if (document.hidden) return;
     if (document.querySelector('wrike-proofing-app, proofing-viewer, #abw-preview-loading-overlay')) {
@@ -133,18 +165,33 @@
     button.style.display = '';
     let anchor = null;
     panel = null;
-    for (const close of [...document.querySelectorAll(actionSelector)].reverse()) {
-      if (!/close/i.test(name(close)) || !close.getBoundingClientRect().width) continue;
-      for (let header=close.parentElement; header && header !== document.body && header.getBoundingClientRect().height < 160; header=header.parentElement) {
-        if (![...header.querySelectorAll(actionSelector)].some(el => /permalink|copy.{0,12}link|share/i.test(name(el)))) continue;
-        panel=header;
-        while (panel.parentElement && panel.getBoundingClientRect().height < 300) panel=panel.parentElement;
-        anchor=close;
-        break;
+    if (
+      cachedAnchor?.isConnected &&
+      cachedPanel?.isConnected &&
+      location.href === lastHref &&
+      cachedAnchor.getBoundingClientRect().width > 0
+    ) {
+      const activeModal = document.querySelector('dialog:modal');
+      if (!activeModal || activeModal.contains(cachedAnchor)) {
+        anchor = cachedAnchor;
+        panel = cachedPanel;
       }
-      if (anchor) break;
     }
-    if (!anchor) {button.remove(); syncTaskTitle(null); lastBooking = ''; clearPending(); pendingManualCheck = undefined; expandedMoreFor = ''; lastPanelEl = null; lastPanelFingerprint = ''; lastValues = null; return;}
+    if (!anchor) {
+      for (const close of [...document.querySelectorAll(actionSelector)].reverse()) {
+        if (!/close/i.test(name(close)) || !close.getBoundingClientRect().width) continue;
+        for (let header=close.parentElement; header && header !== document.body && header.getBoundingClientRect().height < 160; header=header.parentElement) {
+          if (![...header.querySelectorAll(actionSelector)].some(el => /permalink|copy.{0,12}link|share/i.test(name(el)))) continue;
+          panel=header;
+          while (panel.parentElement && panel.getBoundingClientRect().height < 300) panel=panel.parentElement;
+          anchor=close;
+          break;
+        }
+        if (anchor) break;
+      }
+      bindCachedPanel(anchor, panel);
+    }
+    if (!anchor) {bindCachedPanel(null, null); button.remove(); syncTaskTitle(null); lastBooking = ''; clearPending(); pendingManualCheck = undefined; expandedMoreFor = ''; lastPanelEl = null; lastPanelFingerprint = ''; lastValues = null; return;}
     syncTaskTitle(panel);
     const r = anchor.getBoundingClientRect();
     button.style.zIndex = '2147483645';
@@ -262,14 +309,50 @@
       });
     }, 120);
   }
+  function isOverlayOrDialogNode(node) {
+    if (!(node instanceof Element)) return false;
+    return (
+      node.id === 'abw-preview-loading-overlay' ||
+      node.tagName === 'DIALOG' ||
+      node.tagName === 'WRIKE-PROOFING-APP' ||
+      node.tagName === 'PROOFING-VIEWER' ||
+      node.getAttribute('role') === 'dialog'
+    );
+  }
+  function handleDocumentMutations(mutations) {
+    if (
+      !cachedAnchor?.isConnected ||
+      !cachedPanel?.isConnected ||
+      location.href !== lastHref ||
+      cachedAnchor.getBoundingClientRect().width === 0
+    ) {
+      schedule();
+      return;
+    }
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (isOverlayOrDialogNode(node)) {
+          schedule();
+          return;
+        }
+      }
+      for (const node of mutation.removedNodes) {
+        if (isOverlayOrDialogNode(node)) {
+          schedule();
+          return;
+        }
+      }
+    }
+  }
   function start() {
     if (!style.isConnected) (document.head || document.documentElement)?.append(style);
     window.__abwPoObserver.observe(document.documentElement, { childList: true, subtree: true });
     addEventListener('resize', schedule, { passive: true });
     addEventListener('hashchange', schedule);
+    addEventListener('popstate', schedule);
     schedule();
     setInterval(() => { if (!document.hidden && panel) schedule(); }, 15000);
   }
-  window.__abwPoObserver = new MutationObserver(schedule);
+  window.__abwPoObserver = new MutationObserver(handleDocumentMutations);
   if (document.documentElement) start(); else addEventListener('DOMContentLoaded', start, { once: true });
 })();

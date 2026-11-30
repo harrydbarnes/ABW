@@ -27,14 +27,12 @@ import {
   deleteDownload,
   focusWrikeTab,
   getDownloadsStorageStats,
-  getWrikeTabState,
   installAppUpdate,
   launchWrike,
   hideWrike,
   isDesktopRuntime,
   loadDownloads,
-  loadSettings,
-  loadStorageHealth,
+  loadStartupState,
   markWelcomeSeen,
   notifyUpdateAvailable,
   openDownloadsFolder,
@@ -130,8 +128,7 @@ function extractWrikeTicketMetadata(title: string, url: string): { client?: stri
 }
 const READ_ONLY_URL = "https://login.wrike.com/login/?forceLogin=false&read";
 const APP_VERSION = import.meta.env.VITE_APP_VERSION;
-const LAUNCH_SPLASH_REVEAL_MS = 2080;
-const LAUNCH_SPLASH_FALLBACK_MS = 2800;
+const LAUNCH_SPLASH_FALLBACK_MS = 2840;
 const PERIODIC_UPDATE_CHECK_MS = 4 * 60 * 60 * 1000;
 const FOCUS_UPDATE_CHECK_MIN_AGE_MS = 60 * 60 * 1000;
 const TOP_BANNER_HEIGHT = 42;
@@ -204,6 +201,11 @@ export function App() {
   const [isTopbarActionsMenuOpen, setIsTopbarActionsMenuOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [compactFilesPane, setCompactFilesPane] = useState<"list" | "preview">("list");
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 960px)").matches
+      : false,
+  );
   const [startupReadyMs, setStartupReadyMs] = useState<number | null>(null);
   const [diagnosticsVersion, setDiagnosticsVersion] = useState(0);
   const [previewFromWrike, setPreviewFromWrike] = useState(false);
@@ -274,11 +276,16 @@ export function App() {
   settingsRef.current = settings;
   const tabLastActiveAtRef = useRef<Map<string, number>>(new Map());
   const initializedTabIdsRef = useRef<Set<string>>(new Set());
+  const visibleWrikeTabIdsRef = useRef<Set<string>>(new Set());
   const pendingSuspendTabIdsRef = useRef<Set<string>>(new Set());
   const lastRecordedVisitRef = useRef<Map<string, string>>(new Map());
   const filesDragCleanupRef = useRef<(() => void) | null>(null);
   const wrikeSplitDragCleanupRef = useRef<(() => void) | null>(null);
   const canPersistSessionRef = useRef(false);
+  const lastSavedSessionSignatureRef = useRef<string | null>(null);
+  const downloadsLoadedRef = useRef(false);
+  const splashEndedRef = useRef(false);
+  const splashResolverRef = useRef<(() => void) | null>(null);
   const updateRequestInFlightRef = useRef(false);
   const appUpdatePhaseRef = useRef(appUpdate.phase);
   const lastNotifiedUpdateVersionRef = useRef<string | null>(null);
@@ -360,8 +367,24 @@ export function App() {
   }, [settings.autoCheckForUpdates]);
 
   useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const media = window.matchMedia("(max-width: 960px)");
+    const syncCompact = () => setIsCompactViewport(media.matches);
+    syncCompact();
+    media.addEventListener("change", syncCompact);
+    return () => media.removeEventListener("change", syncCompact);
+  }, []);
+
+  useEffect(() => {
     const splashTimer = window.setTimeout(
-      () => setIsLaunchSplashVisible(false),
+      () => {
+        splashEndedRef.current = true;
+        splashResolverRef.current?.();
+        splashResolverRef.current = null;
+        setIsLaunchSplashVisible(false);
+      },
       LAUNCH_SPLASH_FALLBACK_MS + 1500,
     );
     return () => window.clearTimeout(splashTimer);
@@ -400,14 +423,40 @@ export function App() {
     if (!canPersistSessionRef.current) {
       return;
     }
+    const signature = wrikeSessionSignature(currentWrikeSession());
+    if (signature === lastSavedSessionSignatureRef.current) {
+      return;
+    }
     window.clearTimeout(sessionSaveTimerRef.current);
     sessionSaveTimerRef.current = window.setTimeout(() => {
-      void saveWrikeSession(currentWrikeSession()).catch((error) =>
+      void persistWrikeSessionIfChanged().catch((error) =>
         setStorageWarning(`Unable to save your tab session: ${String(error)}`),
       );
     }, 450);
     return () => window.clearTimeout(sessionSaveTimerRef.current);
   }, [activeWrikeTabId, wrikeSplit, wrikeTabs]);
+
+  useEffect(() => {
+    if (screen !== "files" || downloadsLoadedRef.current) {
+      return;
+    }
+    let live = true;
+    void loadDownloads()
+      .then((records) => {
+        if (!live) return;
+        downloadsLoadedRef.current = true;
+        setDownloads(records);
+        setSelectedId((current) => current ?? records[0]?.id ?? null);
+      })
+      .catch((error) => {
+        if (live) {
+          setStorageWarning(`Unable to load your files: ${String(error)}`);
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [screen]);
 
   useEffect(() => {
     if (!notice) {
@@ -571,72 +620,115 @@ export function App() {
       }
     };
     const refresh = () => {
+      if (!downloadsLoadedRef.current && screenRef.current !== "files") {
+        return;
+      }
       void loadDownloads().then((records) => {
+        downloadsLoadedRef.current = true;
         setDownloads(records);
         setSelectedId((current) => current ?? records[0]?.id ?? null);
       }).catch((error) => setStorageWarning(`Unable to load your files: ${String(error)}`));
     };
-    refresh();
-    void Promise.all([loadSettings(), loadStorageHealth()]).then(async ([next, warnings]) => {
-      if (cancelled) return;
-      settingsRef.current = next;
-      setSettings(next);
-      const shouldShowWelcome = !next.hasSeenWelcome;
-      const finishStartup = () => {
-        if (shouldShowWelcome) {
-          setWelcomeMode("first-launch");
-          void markWelcomeSeen().then(() => {
-            setSettings((current) => ({ ...current, hasSeenWelcome: true }));
-          }).catch((error) => setNotice(`Unable to record onboarding: ${String(error)}`));
-        } else {
-          void openPendingStartupLinks();
+    void Promise.all([loadStartupState(), takePendingDeepLink()]).then(
+      async ([{ settings: next, warnings }, initialDeepLink]) => {
+        if (cancelled) return;
+        if (initialDeepLink) {
+          openIncomingTab(initialDeepLink);
         }
-        setStartupReadyMs(Date.now() - launchBootAtRef.current);
-        setIsLaunchSplashVisible(false);
-      };
-      if (warnings.length) {
-        setStorageWarning(warnings.join(" "));
-        setScreen("settings");
-        finishStartup();
-        return;
-      }
-      if (isDesktopRuntime() && next.autoCheckForUpdates) {
-        window.clearTimeout(autoUpdateTimerRef.current);
-        autoUpdateTimerRef.current = window.setTimeout(() => {
-          void runUpdateCheck(false);
-        }, 3500);
-      }
-      const canRestoreSession = hasRestorableSession(
-        next.lastWrikeSession,
-        next.startupTabUrls,
-        next.launchWrikeOnStart,
-      );
-      if (canRestoreSession) {
-        setSessionPrompt(next.lastWrikeSession);
-      }
-      if (next.showLaunchSplash) {
-        const remainingSplashMs = Math.max(
-          0,
-          LAUNCH_SPLASH_REVEAL_MS - (Date.now() - launchBootAtRef.current),
+        settingsRef.current = next;
+        setSettings(next);
+        if (next.lastWrikeSession) {
+          lastSavedSessionSignatureRef.current = wrikeSessionSignature(next.lastWrikeSession);
+        }
+        const shouldShowWelcome = !next.hasSeenWelcome;
+        const finishStartup = () => {
+          if (shouldShowWelcome) {
+            setWelcomeMode("first-launch");
+            void markWelcomeSeen().then(() => {
+              setSettings((current) => ({ ...current, hasSeenWelcome: true }));
+            }).catch((error) => setNotice(`Unable to record onboarding: ${String(error)}`));
+          } else {
+            void openPendingStartupLinks();
+          }
+          setStartupReadyMs(Date.now() - launchBootAtRef.current);
+          setIsLaunchSplashVisible(false);
+        };
+        if (warnings.length) {
+          setStorageWarning(warnings.join(" "));
+          setScreen("settings");
+          finishStartup();
+          return;
+        }
+        if (isDesktopRuntime() && next.autoCheckForUpdates) {
+          window.clearTimeout(autoUpdateTimerRef.current);
+          autoUpdateTimerRef.current = window.setTimeout(() => {
+            void runUpdateCheck(false);
+          }, 3500);
+        }
+        const canRestoreSession = hasRestorableSession(
+          next.lastWrikeSession,
+          next.startupTabUrls,
+          next.launchWrikeOnStart,
         );
-        if (remainingSplashMs > 0) {
+        if (canRestoreSession) {
+          setSessionPrompt(next.lastWrikeSession);
+        }
+        const prefersReducedMotion =
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const runBackgroundLaunch =
+          next.launchWrikeOnStart && (shouldShowWelcome || (next.showLaunchSplash && !prefersReducedMotion));
+        const firstColdLink =
+          next.launchWrikeOnStart && !shouldShowWelcome
+            ? pendingStartupLinksRef.current?.shift()
+            : undefined;
+        let startupLaunchPromise: Promise<void> | null = null;
+        if (next.launchWrikeOnStart) {
+          startupLaunchPromise = openStartupTabs(
+            next.startupTabUrls,
+            runBackgroundLaunch,
+            firstColdLink,
+          );
+        } else {
+          setScreen("files");
+        }
+        if (next.showLaunchSplash && !prefersReducedMotion && !splashEndedRef.current) {
           await new Promise<void>((resolve) => {
-            window.setTimeout(resolve, remainingSplashMs);
+            const remainingFallbackMs = Math.max(
+              0,
+              LAUNCH_SPLASH_FALLBACK_MS + 100 - (Date.now() - launchBootAtRef.current),
+            );
+            if (remainingFallbackMs === 0 || splashEndedRef.current) {
+              resolve();
+              return;
+            }
+            let settled = false;
+            const finishWait = () => {
+              if (settled) return;
+              settled = true;
+              window.clearTimeout(fallbackTimer);
+              splashResolverRef.current = null;
+              resolve();
+            };
+            const fallbackTimer = window.setTimeout(finishWait, remainingFallbackMs);
+            splashResolverRef.current = finishWait;
           });
         }
-      }
-      if (cancelled) return;
-      if (next.launchWrikeOnStart) {
-        await openStartupTabs(next.startupTabUrls, shouldShowWelcome);
-      } else {
-        setScreen("files");
-      }
-      if (cancelled) return;
-      if (!canRestoreSession) {
-        canPersistSessionRef.current = true;
-      }
-      finishStartup();
-    }).catch((error) => {
+        if (cancelled) return;
+        if (startupLaunchPromise) {
+          await startupLaunchPromise;
+        }
+        if (cancelled) return;
+        if (next.launchWrikeOnStart && runBackgroundLaunch && !shouldShowWelcome) {
+          await revealActiveStartupWrikeView();
+        }
+        if (cancelled) return;
+        if (!canRestoreSession) {
+          canPersistSessionRef.current = true;
+        }
+        finishStartup();
+      },
+    ).catch((error) => {
       if (cancelled) return;
       void openPendingStartupLinks();
       setIsLaunchSplashVisible(false);
@@ -668,7 +760,7 @@ export function App() {
           setScreen("files");
           window.requestAnimationFrame(() => {
             window.requestAnimationFrame(() => {
-              void hideWrike(wrikeTabsRef.current.map((tab) => tab.id));
+              void hideOnlyVisibleWrikeTabs([]);
             });
           });
         } else if (!record.previewed) {
@@ -759,11 +851,6 @@ export function App() {
     registerUnsubscriber(
       subscribeToOpenInNewTab(openIncomingTab),
     );
-    void takePendingDeepLink().then((url) => {
-      if (url) {
-        openIncomingTab(url);
-      }
-    });
     registerUnsubscriber(
       subscribeToShareUrl((url) => {
         if (navigator.share) {
@@ -1047,6 +1134,23 @@ export function App() {
     return `${prefix}-${Date.now().toString(36)}-${tabIdCounterRef.current.toString(36)}`;
   }
 
+  function wrikeSessionSignature(session: {
+    tabs: Array<{ id: string; title: string; url: string | null; mode: string }>;
+    activeTabId: string;
+    split: WrikeSplit | null;
+  }): string {
+    return JSON.stringify({
+      tabs: session.tabs.map((tab) => ({
+        id: tab.id,
+        title: tab.title,
+        url: tab.url,
+        mode: tab.mode,
+      })),
+      activeTabId: session.activeTabId,
+      split: session.split,
+    });
+  }
+
   function currentWrikeSession(): WrikeSession {
     return {
       tabs: wrikeTabsRef.current.map((tab) => ({
@@ -1061,6 +1165,40 @@ export function App() {
     };
   }
 
+  async function persistWrikeSessionIfChanged() {
+    const session = currentWrikeSession();
+    const signature = wrikeSessionSignature(session);
+    if (signature === lastSavedSessionSignatureRef.current) {
+      return;
+    }
+    await saveWrikeSession(session);
+    lastSavedSessionSignatureRef.current = signature;
+  }
+
+  async function hideOnlyVisibleWrikeTabs(keepIds: string[] = []) {
+    const keepSet = new Set(keepIds);
+    const toHide = Array.from(visibleWrikeTabIdsRef.current).filter((id) => !keepSet.has(id));
+    visibleWrikeTabIdsRef.current = new Set(
+      Array.from(visibleWrikeTabIdsRef.current).filter((id) => keepSet.has(id)),
+    );
+    if (toHide.length) {
+      await hideWrike(toHide);
+    }
+  }
+
+  async function revealActiveStartupWrikeView() {
+    const activeId = activeWrikeTabIdRef.current;
+    if (!activeId) return;
+    await resizeWrikeTabs(
+      currentWrikeLayouts(null, activeId),
+      topBannerInsetRef.current,
+      wrikeSplitRatioRef.current,
+    ).catch(() => undefined);
+    await launchWrike(activeId, undefined, false);
+    visibleWrikeTabIdsRef.current.add(activeId);
+    await hideOnlyVisibleWrikeTabs([activeId]);
+  }
+
   async function openWrikeTabSet(
     nextTabs: WrikeTab[],
     nextActiveTabId: string,
@@ -1072,6 +1210,7 @@ export function App() {
     await Promise.all(oldTabs.map((tab) => closeWrikeTab(tab.id).catch(() => undefined)));
     for (const oldTab of oldTabs) {
       initializedTabIdsRef.current.delete(oldTab.id);
+      visibleWrikeTabIdsRef.current.delete(oldTab.id);
       pendingSuspendTabIdsRef.current.delete(oldTab.id);
       tabLastActiveAtRef.current.delete(oldTab.id);
     }
@@ -1098,6 +1237,9 @@ export function App() {
         await launchWrike(tab.id, tab.mode === "readOnly" ? READ_ONLY_URL : tab.url ?? WRIKE_HOME, background);
         initializedTabIdsRef.current.add(tab.id);
         tabLastActiveAtRef.current.set(tab.id, Date.now());
+        if (!background) {
+          visibleWrikeTabIdsRef.current.add(tab.id);
+        }
       }),
     );
     if (background) return;
@@ -1107,12 +1249,7 @@ export function App() {
       topBannerInsetRef.current,
       wrikeSplitRatioRef.current,
     ).catch(() => undefined);
-    const toHide = wrikeTabsRef.current
-      .filter((tab) => initializedTabIdsRef.current.has(tab.id) && !currentVisibleIds.includes(tab.id))
-      .map((tab) => tab.id);
-    if (toHide.length) {
-      await hideWrike(toHide);
-    }
+    await hideOnlyVisibleWrikeTabs(currentVisibleIds);
     if (
       currentVisibleIds.includes(activeWrikeTabIdRef.current) &&
       initializedTabIdsRef.current.has(activeWrikeTabIdRef.current)
@@ -1121,10 +1258,28 @@ export function App() {
     }
   }
 
-  async function openStartupTabs(urls = settings.startupTabUrls, background = false) {
+  async function openStartupTabs(
+    urls = settings.startupTabUrls,
+    background = false,
+    coldLinkUrl?: string,
+  ) {
     const nextTabs = normalizedStartupUrls(urls).map((url, index) =>
-      createWrikeTab(index === 0 ? "home" : `startup-${Date.now().toString(36)}-${index}`, index === 0 ? "Wrike" : `Startup tab ${index + 1}`, url),
+      createWrikeTab(
+        index === 0 ? "home" : `startup-${Date.now().toString(36)}-${index}`,
+        index === 0 ? "Wrike" : `Startup tab ${index + 1}`,
+        url,
+      ),
     );
+    if (coldLinkUrl) {
+      const linkTab = createWrikeTab(
+        createTabId("tab"),
+        `New tab ${nextTabs.length + 1}`,
+        coldLinkUrl,
+      );
+      nextTabs.push(linkTab);
+      await openWrikeTabSet(nextTabs, linkTab.id, null, background);
+      return;
+    }
     await openWrikeTabSet(nextTabs, nextTabs[0].id, null, background);
   }
 
@@ -1158,13 +1313,13 @@ export function App() {
     canPersistSessionRef.current = false;
     await openWrikeTabSet(nextTabs, nextActiveTabId, nextSplit);
     canPersistSessionRef.current = true;
-    await saveWrikeSession(currentWrikeSession()).catch(() => undefined);
+    await persistWrikeSessionIfChanged().catch(() => undefined);
   }
 
   function dismissSessionPrompt() {
     setSessionPrompt(null);
     canPersistSessionRef.current = true;
-    void saveWrikeSession(currentWrikeSession()).catch(() => undefined);
+    void persistWrikeSessionIfChanged().catch(() => undefined);
   }
 
   function syncWrikeSplitRef(next: WrikeSplit | null) {
@@ -1252,6 +1407,7 @@ export function App() {
         }
         await launchWrike(tabId, launchUrl);
         initializedTabIdsRef.current.add(tabId);
+        visibleWrikeTabIdsRef.current.add(tabId);
         tabLastActiveAtRef.current.set(tabId, Date.now());
       }),
     );
@@ -1260,11 +1416,7 @@ export function App() {
       topBannerInsetRef.current,
       wrikeSplitRatioRef.current,
     ).catch(() => undefined);
-    await hideWrike(
-      wrikeTabsRef.current
-        .filter((tab) => initializedTabIdsRef.current.has(tab.id) && !visibleIds.includes(tab.id))
-        .map((tab) => tab.id),
-    );
+    await hideOnlyVisibleWrikeTabs(visibleIds);
     await focusWrikeTab(focusTabId).catch(() => undefined);
   }
 
@@ -1324,7 +1476,7 @@ export function App() {
       return;
     }
     if (screen === "wrike") {
-      await hideWrike(wrikeTabsRef.current.map((tab) => tab.id));
+      await hideOnlyVisibleWrikeTabs([]);
     }
     setTicketModal(mode);
   }
@@ -1393,12 +1545,9 @@ export function App() {
     ).catch(() => undefined);
     await launchWrike(targetTab.id, url);
     initializedTabIdsRef.current.add(targetTab.id);
+    visibleWrikeTabIdsRef.current.add(targetTab.id);
     tabLastActiveAtRef.current.set(targetTab.id, Date.now());
-    await hideWrike(
-      tabs
-        .filter((tab) => initializedTabIdsRef.current.has(tab.id) && tab.id !== targetTab.id)
-        .map((tab) => tab.id),
-    );
+    await hideOnlyVisibleWrikeTabs([targetTab.id]);
   }
 
   function removeFavoriteUrl(url: string) {
@@ -1586,14 +1735,16 @@ export function App() {
     const tab = tabs.find((candidate) => candidate.id === tabId);
     const split = wrikeSplitRef.current;
     if (split && (split.leftTabId === tabId || split.rightTabId === tabId)) {
+      if (
+        !visibleWrikeTabIdsRef.current.has(split.leftTabId) ||
+        !visibleWrikeTabIdsRef.current.has(split.rightTabId)
+      ) {
+        await showWrikeSplit(split, tabId);
+        return;
+      }
       syncActiveWrikeTabId(tabId);
-      await resizeWrikeTabs(
-        currentWrikeLayouts(split, tabId),
-        topBannerInsetRef.current,
-        wrikeSplitRatioRef.current,
-      ).catch(() => undefined);
       await focusWrikeTab(tabId);
-      await hideWrike(tabs.filter((tab) => tab.id !== split.leftTabId && tab.id !== split.rightTabId).map((tab) => tab.id));
+      await hideOnlyVisibleWrikeTabs([split.leftTabId, split.rightTabId]);
       setScreen("wrike");
       return;
     }
@@ -1618,18 +1769,9 @@ export function App() {
     ).catch(() => undefined);
     await launchWrike(tabId, launchUrl);
     initializedTabIdsRef.current.add(tabId);
+    visibleWrikeTabIdsRef.current.add(tabId);
     tabLastActiveAtRef.current.set(tabId, Date.now());
-    await hideWrike(
-      tabs
-        .filter((item) => initializedTabIdsRef.current.has(item.id) && item.id !== tabId)
-        .map((item) => item.id),
-    );
-    const update = await getWrikeTabState(tabId);
-    if (update) {
-      setWrikeTabs((current) =>
-        current.map((tab) => (tab.id === tabId ? applyWrikeTabUpdate(tab, update) : tab)),
-      );
-    }
+    await hideOnlyVisibleWrikeTabs([tabId]);
     setScreen("wrike");
   }
 
@@ -1648,18 +1790,9 @@ export function App() {
     ).catch(() => undefined);
     await launchWrike(tabId, WRIKE_HOME);
     initializedTabIdsRef.current.add(tabId);
+    visibleWrikeTabIdsRef.current.add(tabId);
     tabLastActiveAtRef.current.set(tabId, Date.now());
-    await hideWrike(
-      wrikeTabsRef.current
-        .filter((tab) => initializedTabIdsRef.current.has(tab.id) && tab.id !== tabId)
-        .map((tab) => tab.id),
-    );
-    const update = await getWrikeTabState(tabId);
-    if (update) {
-      setWrikeTabs((current) =>
-        current.map((tab) => (tab.id === tabId ? applyWrikeTabUpdate(tab, update) : tab)),
-      );
-    }
+    await hideOnlyVisibleWrikeTabs([tabId]);
     setScreen("wrike");
   }
 
@@ -1672,11 +1805,7 @@ export function App() {
     }
     setScreen(next);
     await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
-    await hideWrike(
-      wrikeTabsRef.current
-        .filter((tab) => initializedTabIdsRef.current.has(tab.id))
-        .map((tab) => tab.id),
-    );
+    await hideOnlyVisibleWrikeTabs([]);
   }
 
   async function openRecordSourceTask(record: DownloadRecord) {
@@ -1707,18 +1836,9 @@ export function App() {
       ).catch(() => undefined);
       await openSourceTask(record, targetTab.id);
       initializedTabIdsRef.current.add(targetTab.id);
+      visibleWrikeTabIdsRef.current.add(targetTab.id);
       tabLastActiveAtRef.current.set(targetTab.id, Date.now());
-      await hideWrike(
-        tabs
-          .filter((tab) => initializedTabIdsRef.current.has(tab.id) && tab.id !== targetTab.id)
-          .map((tab) => tab.id),
-      );
-      const update = await getWrikeTabState(targetTab.id);
-      if (update) {
-        setWrikeTabs((current) =>
-          current.map((tab) => (tab.id === targetTab.id ? applyWrikeTabUpdate(tab, update) : tab)),
-        );
-      }
+      await hideOnlyVisibleWrikeTabs([targetTab.id]);
       return;
     }
     await showWrike(targetTab.id);
@@ -1747,10 +1867,9 @@ export function App() {
     window.setTimeout(() => setNewWrikeTabId(null), 520);
     await launchWrike(next.id, next.mode === "readOnly" ? READ_ONLY_URL : url);
     initializedTabIdsRef.current.add(next.id);
+    visibleWrikeTabIdsRef.current.add(next.id);
     tabLastActiveAtRef.current.set(next.id, Date.now());
-    await hideWrike(
-      tabs.filter((tab) => initializedTabIdsRef.current.has(tab.id)).map((tab) => tab.id),
-    );
+    await hideOnlyVisibleWrikeTabs([next.id]);
   }
 
   async function addReadOnlyTab() {
@@ -1774,10 +1893,9 @@ export function App() {
     window.setTimeout(() => setNewWrikeTabId(null), 520);
     await launchWrike(next.id, READ_ONLY_URL);
     initializedTabIdsRef.current.add(next.id);
+    visibleWrikeTabIdsRef.current.add(next.id);
     tabLastActiveAtRef.current.set(next.id, Date.now());
-    await hideWrike(
-      tabs.filter((tab) => initializedTabIdsRef.current.has(tab.id)).map((tab) => tab.id),
-    );
+    await hideOnlyVisibleWrikeTabs([next.id]);
   }
 
   async function runWrikeTabAction(tabId: string, action: WrikeTabAction) {
@@ -1843,6 +1961,7 @@ export function App() {
     } finally {
       closingTabIdsRef.current.delete(tabId);
       initializedTabIdsRef.current.delete(tabId);
+      visibleWrikeTabIdsRef.current.delete(tabId);
       pendingSuspendTabIdsRef.current.delete(tabId);
       tabLastActiveAtRef.current.delete(tabId);
       lastRecordedVisitRef.current.delete(tabId);
@@ -1967,7 +2086,7 @@ export function App() {
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData("text/plain", tabId);
     if (screen === "wrike") {
-      void hideWrike(visibleWrikeTabIds());
+      void hideOnlyVisibleWrikeTabs([]);
     }
   }
 
@@ -2963,15 +3082,17 @@ export function App() {
               }}
               role="separator"
             />
-            <Suspense fallback={<div className="preview-panel loading">Loading preview...</div>}>
-              <PreviewPanel
-                onClosePreview={previewFromWrike ? () => void restoreWrikeView() : undefined}
-                onDeleteDownload={removeDownloadedFile}
-                onOpenSourceTask={(record) => void openRecordSourceTask(record)}
-                onRevealDownload={revealDownloadedFile}
-                record={selectedRecord}
-              />
-            </Suspense>
+            {!isCompactViewport || compactFilesPane === "preview" ? (
+              <Suspense fallback={<div className="preview-panel loading">Loading preview...</div>}>
+                <PreviewPanel
+                  onClosePreview={previewFromWrike ? () => void restoreWrikeView() : undefined}
+                  onDeleteDownload={removeDownloadedFile}
+                  onOpenSourceTask={(record) => void openRecordSourceTask(record)}
+                  onRevealDownload={revealDownloadedFile}
+                  record={selectedRecord}
+                />
+              </Suspense>
+            ) : null}
           </div>
         ) : screen === "finance" && settings.enableFinanceTab ? (
           <Suspense
@@ -2984,7 +3105,7 @@ export function App() {
           >
             <FinanceDashboard
               onBadgeCountChange={setFinanceBadgeCount}
-              onNotify={(message) => setNotice(message)}
+              onNotify={setNotice}
             />
           </Suspense>
         ) : (
@@ -3040,7 +3161,18 @@ export function App() {
       ) : null}
     </div>
     {isLaunchSplashVisible ? (
-      <div className="launch-splash" aria-label="Opening ABW" role="status">
+      <div
+        className="launch-splash"
+        aria-label="Opening ABW"
+        onAnimationEnd={(event) => {
+          if (event.animationName === "launch-splash-away") {
+            splashEndedRef.current = true;
+            splashResolverRef.current?.();
+            splashResolverRef.current = null;
+          }
+        }}
+        role="status"
+      >
         <div className="launch-splash-stack">
           <div className="launch-splash-mark">
             <img src="/abw.svg" alt="" />

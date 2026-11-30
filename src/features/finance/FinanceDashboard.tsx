@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   financeExportXlsx,
   financeFocusMx,
@@ -140,18 +140,34 @@ export default function FinanceDashboard({
   const [mxSerial, setMxSerial] = useState("");
   const [noteDraft, setNoteDraft] = useState("");
 
+  const mxBuyersLoadedRef = useRef(false);
+
   useEffect(() => {
     void (async () => {
       try {
-        const [snap, buyers] = await Promise.all([financeLoadState(), financeListMxBuyers(5000)]);
+        const snap = await financeLoadState();
         setSnapshot(snap);
-        setMxBuyers(buyers);
         onBadgeCountChange?.(snap.notifyBadgeCount);
       } catch (err) {
         onNotify?.(`Could not load Finance data: ${String(err)}`);
       }
     })();
   }, [onBadgeCountChange, onNotify]);
+
+  useEffect(() => {
+    if (editingFav === null || mxBuyersLoadedRef.current) {
+      return;
+    }
+    mxBuyersLoadedRef.current = true;
+    void financeListMxBuyers(5000)
+      .then((buyers) => {
+        setMxBuyers(buyers);
+      })
+      .catch((err) => {
+        mxBuyersLoadedRef.current = false;
+        onNotify?.(`Could not load MX buyers: ${String(err)}`);
+      });
+  }, [editingFav, onNotify]);
 
   function applySnapshot(next: FinanceSnapshot) {
     setSnapshot(next);

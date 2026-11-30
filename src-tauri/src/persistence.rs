@@ -46,20 +46,68 @@ fn civil_from_unix_days(days: i64) -> Option<(i64, u32, u32)> {
     Some((year, m as u32, d as u32))
 }
 
-pub fn read<T: DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
+enum ReadHealthOutcome<T> {
+    Valid(T),
+    Recovered(T, String),
+    Corrupt(String),
+}
+
+fn read_checked<T: DeserializeOwned + Default>(
+    path: &Path,
+) -> Result<ReadHealthOutcome<T>, String> {
     let _guard = DATA_LOCK
         .read()
         .map_err(|_| "Application data lock failed.")?;
     match fs::read(path) {
         Ok(contents) => match serde_json::from_slice(&contents) {
-            Ok(value) => Ok(value),
-            Err(_) => fs::read(backup_path(path))
-                .ok()
-                .and_then(|backup| serde_json::from_slice(&backup).ok())
-                .ok_or_else(|| format!("{} is corrupt and has no valid backup. Restore this file from a backup before saving; the original has not been changed.", path.display())),
+            Ok(value) => Ok(ReadHealthOutcome::Valid(value)),
+            Err(_) => {
+                if let Some(recovered) = fs::read(backup_path(path))
+                    .ok()
+                    .and_then(|backup| serde_json::from_slice(&backup).ok())
+                {
+                    Ok(ReadHealthOutcome::Recovered(
+                        recovered,
+                        format!(
+                            "Recovered {} from its last-known-good backup. The damaged original will be archived when you next save.",
+                            path.display()
+                        ),
+                    ))
+                } else {
+                    Ok(ReadHealthOutcome::Corrupt(format!(
+                        "{} is corrupt. Restore it from a backup and restart ABW. Your original file has not been changed.",
+                        path.display()
+                    )))
+                }
+            }
         },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
-        Err(error) => Err(format!("Unable to read {}: {error}. Check the file's permissions and restart ABW.", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(ReadHealthOutcome::Valid(T::default()))
+        }
+        Err(error) => Err(format!(
+            "Unable to read {}: {error}. Check the file's permissions and restart ABW.",
+            path.display()
+        )),
+    }
+}
+
+pub fn read<T: DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
+    match read_checked(path)? {
+        ReadHealthOutcome::Valid(value) | ReadHealthOutcome::Recovered(value, _) => Ok(value),
+        ReadHealthOutcome::Corrupt(_) => Err(format!(
+            "{} is corrupt and has no valid backup. Restore this file from a backup before saving; the original has not been changed.",
+            path.display()
+        )),
+    }
+}
+
+pub fn read_with_health<T: DeserializeOwned + Default>(
+    path: &Path,
+) -> Result<(T, Option<String>), String> {
+    match read_checked(path)? {
+        ReadHealthOutcome::Valid(value) => Ok((value, None)),
+        ReadHealthOutcome::Recovered(value, warning) => Ok((value, Some(warning))),
+        ReadHealthOutcome::Corrupt(warning) => Ok((T::default(), Some(warning))),
     }
 }
 
@@ -237,5 +285,36 @@ mod tests {
             .find(|entry| entry.file_name().to_string_lossy().contains("corrupt-"))
             .unwrap();
         assert_eq!(fs::read_to_string(archived.path()).unwrap(), "damaged");
+    }
+
+    #[test]
+    fn read_with_health_returns_data_and_warnings_from_single_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("records.json");
+        assert_eq!(
+            read_with_health::<Vec<usize>>(&path).unwrap(),
+            (Vec::new(), None)
+        );
+
+        for id in [10, 20] {
+            update::<Vec<usize>, _>(&path, |value| {
+                value.push(id);
+                Ok(())
+            })
+            .unwrap();
+        }
+        let (valid, warning) = read_with_health::<Vec<usize>>(&path).unwrap();
+        assert_eq!(valid, vec![10, 20]);
+        assert!(warning.is_none());
+
+        fs::write(&path, "broken").unwrap();
+        let (recovered, warning) = read_with_health::<Vec<usize>>(&path).unwrap();
+        assert_eq!(recovered, vec![10]);
+        assert!(warning.unwrap().contains("Recovered"));
+
+        fs::remove_file(backup_path(&path)).unwrap();
+        let (fallback, warning) = read_with_health::<Vec<usize>>(&path).unwrap();
+        assert!(fallback.is_empty());
+        assert!(warning.unwrap().contains("is corrupt"));
     }
 }

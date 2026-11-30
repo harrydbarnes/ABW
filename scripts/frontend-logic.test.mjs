@@ -350,3 +350,62 @@ test("createPreviewCache accounts for tailChunk byteLength when enforcing PDF ca
   await cache.loadPdfHead({ id: "oversized-chunks", sizeBytes: 4 * 1024 * 1024 });
   assert.equal(cache.pdfCacheSize(), 0);
 });
+
+test("updateSpreadsheetPreview recalculates byte estimates and enforces the 24 MiB cap", async () => {
+  const cache = createPreviewCache({
+    readPdfHead: async () => null,
+    readSpreadsheet: async (record) => ({
+      activeSheet: 0,
+      styles: [],
+      sheets: [
+        {
+          name: record.id,
+          deferred: true,
+          truncatedRows: false,
+          truncatedColumns: false,
+          columns: [],
+          rows: [],
+        },
+      ],
+    }),
+  });
+
+  const makePopulatedSheet = (rowCount, colCount) => ({
+    name: "Data",
+    truncatedRows: false,
+    truncatedColumns: false,
+    columns: Array.from({ length: colCount }, (_, index) => ({
+      index: index + 1,
+      label: toColumnLabel(index + 1),
+      widthPx: 100,
+    })),
+    rows: Array.from({ length: rowCount }, (_, rowIndex) => ({
+      index: rowIndex + 1,
+      heightPx: 24,
+      cells: Array.from({ length: colCount }, () => ({
+        value: "1234567890",
+        colSpan: 1,
+        rowSpan: 1,
+      })),
+    })),
+  });
+
+  const first = await cache.loadSpreadsheetPreview({ id: "wb-1", sizeBytes: 1024 });
+  assert.ok(first);
+  const initialBytes = cache.getStats().spreadsheetBytes;
+  assert.ok(initialBytes < 1024);
+
+  const bigSheet = makePopulatedSheet(3500, 60);
+  const updatedFirst = { ...first, sheets: [bigSheet] };
+  cache.updateSpreadsheetPreview("wb-1", updatedFirst);
+  const updatedBytes = cache.getStats().spreadsheetBytes;
+  assert.ok(updatedBytes > 12 * 1024 * 1024);
+  assert.equal(updatedBytes, estimatePreviewSize(updatedFirst));
+
+  const second = await cache.loadSpreadsheetPreview({ id: "wb-2", sizeBytes: 1024 });
+  assert.ok(second);
+  cache.updateSpreadsheetPreview("wb-2", { ...second, sheets: [bigSheet] });
+
+  assert.equal(cache.spreadsheetCacheSize(), 1);
+  assert.ok(cache.getStats().spreadsheetBytes <= 24 * 1024 * 1024);
+});

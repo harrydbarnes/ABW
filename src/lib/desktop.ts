@@ -70,6 +70,24 @@ export async function loadDownloads(): Promise<DownloadRecord[]> {
     : Promise.resolve(DEMO_DOWNLOADS);
 }
 
+export interface StartupState {
+  settings: Settings;
+  warnings: string[];
+}
+
+export async function loadStartupState(): Promise<StartupState> {
+  if (!desktopRuntime) {
+    return {
+      settings: {
+        ...DEFAULT_SETTINGS,
+        hasSeenWelcome: localStorage.getItem(welcomeSeenKey) === "true",
+      },
+      warnings: [],
+    };
+  }
+  return invokeDesktop<StartupState>("load_startup_state");
+}
+
 export async function loadSettings(): Promise<Settings> {
   return desktopRuntime
     ? invokeDesktop<Settings>("get_settings")

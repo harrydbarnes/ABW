@@ -299,6 +299,21 @@ export function createPreviewCache<
     return entry.promise;
   }
 
+  function updateSpreadsheetPreview(recordId: string, preview: TSpreadsheet | null) {
+    const cached = spreadsheetCache.get(recordId);
+    if (!cached || !cached.ready) {
+      return;
+    }
+    cached.preview = preview;
+    cached.accessedAt = Date.now();
+    cached.sizeBytes = estimatePreviewSize(preview);
+    evictLruEntries(
+      spreadsheetCache,
+      SPREADSHEET_CACHE_BYTE_LIMIT,
+      SPREADSHEET_CACHE_ENTRY_LIMIT,
+    );
+  }
+
   function clear() {
     pdfCache.clear();
     spreadsheetCache.clear();
@@ -331,6 +346,7 @@ export function createPreviewCache<
     getStats,
     loadPdfHead,
     loadSpreadsheetPreview,
+    updateSpreadsheetPreview,
     pdfCacheSize: () => pdfCache.size,
     spreadsheetCacheSize: () => spreadsheetCache.size,
   };

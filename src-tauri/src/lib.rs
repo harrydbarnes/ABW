@@ -338,6 +338,7 @@ struct AppState {
     wrike_tabs: Mutex<HashMap<String, Arc<CaptureContext>>>,
     suspended_tabs: Mutex<HashSet<String>>,
     visible_wrike_tabs: Mutex<HashSet<String>>,
+    shown_wrike_tabs: Mutex<HashSet<String>>,
     tracked_paths: Mutex<HashMap<String, PathBuf>>,
     detected_wrike_theme: Mutex<Option<String>>,
     preview_intent_until: Mutex<Option<std::time::Instant>>,
@@ -358,6 +359,7 @@ impl Default for AppState {
             wrike_tabs: Mutex::new(HashMap::new()),
             suspended_tabs: Mutex::new(HashSet::new()),
             visible_wrike_tabs: Mutex::new(HashSet::new()),
+            shown_wrike_tabs: Mutex::new(HashSet::new()),
             tracked_paths: Mutex::new(HashMap::new()),
             detected_wrike_theme: Mutex::new(None),
             preview_intent_until: Mutex::new(None),
@@ -911,6 +913,32 @@ fn broadcast_to_wrike_webviews(app: &AppHandle, state: &AppState, script: &str) 
     }
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StartupState {
+    settings: Settings,
+    warnings: Vec<String>,
+}
+
+#[tauri::command]
+async fn load_startup_state(app: AppHandle) -> Result<StartupState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (settings, mut warnings) = read_settings_with_health(&app)?;
+        if let Some(warning) = persistence::health::<Vec<DownloadRecord>>(&records_path(&app)?) {
+            warnings.push(warning);
+        }
+        store_cached_settings(&app, &settings);
+        if let Some(state) = app.try_state::<AppState>() {
+            state
+                .open_external_links_in_browser
+                .store(settings.open_external_links_in_browser, Ordering::Relaxed);
+        }
+        Ok(StartupState { settings, warnings })
+    })
+    .await
+    .map_err(|error| format!("Unable to load startup state: {error}"))?
+}
+
 #[tauri::command]
 async fn get_settings(app: AppHandle) -> Result<Settings, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -1407,6 +1435,9 @@ async fn suspend_wrike_tab(
     {
         return Ok(false);
     }
+    if let Ok(mut shown) = state.shown_wrike_tabs.lock() {
+        shown.remove(&tab_id);
+    }
     let rx = suspend_native_webview(&webview)?;
     let suspended = tauri::async_runtime::spawn_blocking(move || {
         rx.recv_timeout(std::time::Duration::from_secs(5))
@@ -1431,6 +1462,9 @@ async fn suspend_wrike_tab(
         resume_native_webview(&webview);
         set_native_memory_target_level(&webview, false);
         let _ = webview.show();
+        if let Ok(mut shown) = state.shown_wrike_tabs.lock() {
+            shown.insert(tab_id);
+        }
         return Ok(false);
     }
 
@@ -1541,7 +1575,15 @@ fn hide_wrike_tabs(
             visible.remove(tab_id);
         }
     }
-    for tab_id in tab_ids {
+    let to_hide: Vec<String> = if let Ok(mut shown) = state.shown_wrike_tabs.lock() {
+        tab_ids
+            .into_iter()
+            .filter(|tab_id| shown.remove(tab_id))
+            .collect()
+    } else {
+        tab_ids
+    };
+    for tab_id in to_hide {
         let label = wrike_tab_label(&tab_id)?;
         if let Some(webview) = app.get_webview(&label) {
             let _ = webview.eval("window.__abwHidePreviewLoading?.();");
@@ -1571,6 +1613,9 @@ fn focus_wrike_tab(
     }
     if let Ok(mut visible) = state.visible_wrike_tabs.lock() {
         visible.insert(tab_id.clone());
+    }
+    if let Ok(mut shown) = state.shown_wrike_tabs.lock() {
+        shown.insert(tab_id.clone());
     }
     resume_native_webview(&webview);
     set_native_memory_target_level(&webview, false);
@@ -1644,6 +1689,9 @@ fn close_wrike_tab(
     }
     if let Ok(mut visible) = state.visible_wrike_tabs.lock() {
         visible.remove(&tab_id);
+    }
+    if let Ok(mut shown) = state.shown_wrike_tabs.lock() {
+        shown.remove(&tab_id);
     }
     close_result
 }
@@ -1729,6 +1777,9 @@ fn open_wrike_at(
         set_native_memory_target_level(&webview, false);
         if let Ok(mut visible) = state.visible_wrike_tabs.lock() {
             visible.insert(tab_id.to_owned());
+        }
+        if let Ok(mut shown) = state.shown_wrike_tabs.lock() {
+            shown.insert(tab_id.to_owned());
         }
         webview
             .show()
@@ -2115,6 +2166,9 @@ fn open_wrike_at(
         if let Ok(mut visible) = state.visible_wrike_tabs.lock() {
             visible.insert(tab_id.to_owned());
         }
+        if let Ok(mut shown) = state.shown_wrike_tabs.lock() {
+            shown.insert(tab_id.to_owned());
+        }
     } else {
         webview
             .hide()
@@ -2348,13 +2402,42 @@ fn read_records(app: &AppHandle) -> Result<Vec<DownloadRecord>, String> {
 }
 
 fn read_settings(app: &AppHandle) -> Result<Settings, String> {
+    let (settings, _) = read_settings_inner(app, false)?;
+    Ok(settings)
+}
+
+fn read_settings_with_health(app: &AppHandle) -> Result<(Settings, Vec<String>), String> {
+    read_settings_inner(app, true)
+}
+
+fn read_settings_inner(
+    app: &AppHandle,
+    collect_warnings: bool,
+) -> Result<(Settings, Vec<String>), String> {
+    let mut warnings = Vec::new();
     let prefs_path = settings_path(app)?;
-    let mut settings: Settings = persistence::read(&prefs_path)?;
+    let mut settings: Settings = if collect_warnings {
+        let (parsed, warning) = persistence::read_with_health::<Settings>(&prefs_path)?;
+        if let Some(warning) = warning {
+            warnings.push(warning);
+        }
+        parsed
+    } else {
+        persistence::read(&prefs_path)?
+    };
     settings.open_abw_at_system_startup = startup::enabled()?;
 
     let ws_path = workspace_state_path(app)?;
     let workspace = if ws_path.exists() {
-        persistence::read::<WorkspaceState>(&ws_path)?
+        if collect_warnings {
+            let (parsed, warning) = persistence::read_with_health::<WorkspaceState>(&ws_path)?;
+            if let Some(warning) = warning {
+                warnings.push(warning);
+            }
+            parsed
+        } else {
+            persistence::read::<WorkspaceState>(&ws_path)?
+        }
     } else {
         let has_legacy = !settings.pinned_download_ids.is_empty()
             || !settings.favorite_tickets.is_empty()
@@ -2381,7 +2464,7 @@ fn read_settings(app: &AppHandle) -> Result<Settings, String> {
         settings.has_seen_welcome = true;
     }
     settings.merge_workspace_state(&workspace);
-    Ok(settings)
+    Ok((settings, warnings))
 }
 
 fn current_settings_file_stamp(app: &AppHandle) -> Option<SettingsFileStamp> {
@@ -2490,6 +2573,9 @@ fn show_main_window(app: &AppHandle) {
                     }
                     set_native_memory_target_level(&webview, false);
                     let _ = webview.show();
+                    if let Ok(mut shown) = state.shown_wrike_tabs.lock() {
+                        shown.insert(tab_id);
+                    }
                 }
             }
         }
@@ -2544,6 +2630,9 @@ fn request_quit(app: &AppHandle, explicit: bool) {
                     }
                     set_native_memory_target_level(&webview, true);
                     if settings.suspend_tabs_on_tray_hide {
+                        if let Ok(mut shown) = state.shown_wrike_tabs.lock() {
+                            shown.remove(&tab_id);
+                        }
                         if let Ok(rx) = suspend_native_webview(&webview) {
                             let app_clone = app.clone();
                             let tab_id_clone = tab_id.clone();
@@ -2572,6 +2661,10 @@ fn request_quit(app: &AppHandle, explicit: bool) {
                                                 .is_ok_and(|v| v.contains(&tab_id_clone))
                                             {
                                                 let _ = wv.show();
+                                                if let Ok(mut shown) = state.shown_wrike_tabs.lock()
+                                                {
+                                                    shown.insert(tab_id_clone);
+                                                }
                                             }
                                         }
                                     }
@@ -3452,6 +3545,7 @@ pub fn run() {
             updater::install_update,
             launch_wrike,
             list_downloads,
+            load_startup_state,
             load_spreadsheet_images,
             load_spreadsheet_sheet,
             mark_welcome_seen,

@@ -37,6 +37,13 @@ export function loadCachedSpreadsheetPreview(
   return previewCache.loadSpreadsheetPreview(record);
 }
 
+export function updateCachedSpreadsheetPreview(
+  recordId: string,
+  preview: WorkbookPreview | null,
+) {
+  previewCache.updateSpreadsheetPreview(recordId, preview);
+}
+
 async function loadSpreadsheetPreview(record: DownloadRecord): Promise<WorkbookPreview | null> {
   if (record.sizeBytes > SPREADSHEET_PREVIEW_BYTE_LIMIT) {
     throw new Error(
