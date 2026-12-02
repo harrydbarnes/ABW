@@ -64,6 +64,18 @@ function invokeDesktop<T>(command: string, payload?: Record<string, unknown>) {
   return invoke<T>(command, payload);
 }
 
+export interface WrikePageTiming {
+  firstByteMs: number | null;
+  loadMs: number | null;
+  cached: number;
+  transferred: number;
+  unknown: number;
+}
+
+export function readWrikePageTiming(tabId: string): Promise<WrikePageTiming> {
+  return invokeDesktop<WrikePageTiming>("read_wrike_page_timing", { tabId });
+}
+
 export async function loadDownloads(): Promise<DownloadRecord[]> {
   return desktopRuntime
     ? invokeDesktop<DownloadRecord[]>("list_downloads")
@@ -182,12 +194,11 @@ export async function readDownloadRange(
   return new Uint8Array(buffer);
 }
 
-export async function readDownloadImage(id: string): Promise<Uint8Array | null> {
+export async function readDownloadImage(id: string): Promise<ArrayBuffer | null> {
   if (!desktopRuntime) {
     return null;
   }
-  const buffer = await invokeDesktop<ArrayBuffer>("read_download_image", { id });
-  return new Uint8Array(buffer);
+  return invokeDesktop<ArrayBuffer>("read_download_image", { id });
 }
 
 export async function previewSpreadsheet(id: string): Promise<WorkbookPreview | null> {

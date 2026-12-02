@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
+import { runInNewContext } from 'node:vm';
 
 const source = readFileSync(new URL('../src-tauri/src/wrike-injected.js', import.meta.url), 'utf8');
 const start = source.indexOf('const selectedWord = () => {');
@@ -318,6 +319,65 @@ test('startup starts loading Wrike during splash and reveals it without re-navig
   assert.doesNotMatch(native, /start_hidden/);
 });
 
+test('page timing separates cached, transferred and opaque entries without exposing URLs', () => {
+  const script = readFileSync(new URL('../src-tauri/src/wrike-page-timing.js', import.meta.url), 'utf8');
+  const resources = [
+    { transferSize: 300 }, // revalidated with the server
+    { transferSize: 0, decodedBodySize: 50, workerStart: 0 },
+    { transferSize: 0, deliveryType: 'cache' },
+    { transferSize: 0, decodedBodySize: 0 }, // cross-origin timing unavailable
+    { transferSize: 0, decodedBodySize: 50, workerStart: 5 }, // service worker
+  ].map(entry => ({ name: 'https://cdn.example/script', ...entry }));
+  resources.push({ name: 'blob:local', transferSize: 0 });
+  const context = {
+    location: { hostname: 'www.wrike.com', protocol: 'https:' },
+    performance: { getEntriesByType: type => type === 'navigation'
+      ? [{ responseStart: 104.2, loadEventEnd: 0 }] : resources },
+  };
+  assert.deepEqual({ ...runInNewContext(script, context) },
+    { firstByteMs: 104, loadMs: null, cached: 2, transferred: 1, unknown: 2 });
+  context.location.hostname = 'example.com';
+  assert.equal(runInNewContext(script, context), null);
+});
+
+test('PO field extraction keeps the first matching label, value limit and handoff order', () => {
+  const po = readFileSync(new URL('../src-tauri/src/task-po.js', import.meta.url), 'utf8');
+  const labels = po.slice(po.indexOf('  const labels ='), po.indexOf('  const actionSelector'));
+  const reader = po.slice(po.indexOf('  function bookingValues()'), po.indexOf('  function hasRequiredValues'));
+  const bookingValues = new Function('panel',
+    `let lastPanelEl, lastPanelFingerprint, lastValues; ${labels}\n${reader}\nreturn bookingValues;`)({
+    innerText: ['PO Number:', 'First', 'PO Number', 'Second', 'CLIENT CODE *:', 'C'.repeat(105), 'Media code'].join('\n'),
+    textContent: 'test',
+  });
+  assert.deepEqual([...bookingValues()], [['client', 'C'.repeat(100)], ['po', 'First']]);
+});
+
+test('PO anchor visibility is checked once per frame and a hidden anchor triggers rediscovery', () => {
+  const po = readFileSync(new URL('../src-tauri/src/task-po.js', import.meta.url), 'utf8');
+  const observer = po.slice(po.indexOf('  let anchorVisibilityFrame'), po.indexOf('  function start()'));
+  let reads = 0;
+  let syncs = 0;
+  let width = 42;
+  const frames = [];
+  const anchor = { isConnected: true, getBoundingClientRect: () => { reads++; return { width }; } };
+  const changed = new Function('cachedAnchor', 'requestAnimationFrame', 'schedule', `
+    const document = { hidden: false }, cachedPanel = cachedAnchor, location = { href: 'task' };
+    const lastHref = location.href, scheduleTimer = 0, rafId = 0;
+    ${observer}
+    return handleDocumentMutations;
+  `)(anchor, callback => frames.push(callback), () => syncs++);
+  for (let i = 0; i < 10; i++) changed([]);
+  assert.equal(reads, 0);
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.equal(reads, 1);
+  assert.equal(syncs, 0);
+  width = 0;
+  changed([]);
+  frames.shift()();
+  assert.equal(syncs, 1);
+});
+
 test('PO button is busy only while an automatic lookup is in progress', () => {
   const poSource = readFileSync(new URL('../src-tauri/src/task-po.js', import.meta.url), 'utf8');
   const start = poSource.indexOf('  function setStatus(status)');
@@ -383,6 +443,18 @@ test('injected file preview dismissal targets Wrike proofing viewer only and ign
   const dlSnippet = appSource.slice(dlStart, dlEnd);
   assert.match(dlSnippet, /setScreen\("files"\)/);
   assert.match(dlSnippet, /hideOnlyVisibleWrikeTabs\(/);
+});
+
+test('injected script gates theme, inbox, and corner polling/listeners to the top frame', () => {
+  assert.match(source, /const abwIsTopFrame =/);
+  const startIdx = source.indexOf('const start = () => {');
+  assert.ok(startIdx >= 0);
+  const startBody = source.slice(startIdx);
+  assert.match(startBody, /if \(abwIsTopFrame\)\s*\{\s*themeObserver = new MutationObserver/);
+  assert.match(startBody, /if \(abwIsTopFrame\)\s*\{\s*window\.addEventListener\("load", handleLoadThemeDetect/);
+  assert.match(startBody, /inboxPollTimer = window\.setInterval/);
+  assert.match(startBody, /themePollTimer = window\.setInterval/);
+  assert.match(startBody, /if \(abwIsTopFrame\)\s*\{\s*abwScheduleCornerSync\(\);\s*abwScheduleThemeDetect\(350\);\s*\}/);
 });
 
 

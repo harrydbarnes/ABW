@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { normalizedStartupUrls, normalizeUrlInput } from "../../lib/workspaceUtils";
+import { readWrikePageTiming, type WrikePageTiming } from "../../lib/desktop";
 import {
   APP_THEMES,
   type AppThemeId,
@@ -13,6 +14,7 @@ export interface WorkspaceDiagnostics {
   initializedTabs: number;
   suspendedTabs: number;
   startupReadyMs: number | null;
+  activeWrikeTabId: string | null;
   pdfCacheEntries: number;
   pdfCacheBytes: number;
   spreadsheetCacheEntries: number;
@@ -35,6 +37,42 @@ interface Props {
   onPreviewOnboarding: () => void;
   onResetApp: () => void;
   onTestNotification: () => void;
+}
+
+function PageTimingDiagnostic({ tabId }: { tabId: string }) {
+  const [timing, setTiming] = useState<WrikePageTiming | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function measure() {
+    setBusy(true);
+    setError("");
+    try {
+      setTiming(await readWrikePageTiming(tabId));
+    } catch (reason) {
+      setTiming(null);
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div>
+      <button type="button" className="secondary-action" disabled={busy} onClick={measure}>
+        {busy ? "Reading timings…" : "Measure Wrike page load"}
+      </button>
+      <div role="status">
+        {error && <p>{error}</p>}
+        {timing && (
+          <>
+            <p>Last full navigation · First byte {timing.firstByteMs === null ? "pending" : `${timing.firstByteMs} ms`} · Document load {timing.loadMs === null ? "pending" : `${timing.loadMs} ms`}</p>
+            <p>Buffered HTTP resource timings · {timing.cached} cached · {timing.transferred} with network transfer · {timing.unknown} undetermined</p>
+          </>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function matchesSearch(query: string, ...fields: Array<string | undefined>): boolean {
@@ -87,7 +125,7 @@ function AnimatedSettingItem({
   );
 }
 
-export const SettingsPanel = memo(function SettingsPanel({
+export default memo(function SettingsPanel({
   appVersion,
   clearingDownloads,
   diagnostics,
@@ -301,6 +339,8 @@ export const SettingsPanel = memo(function SettingsPanel({
       query,
       "Workspace diagnostics",
       "Startup time",
+      "Wrike page load",
+      "Resource cache",
       "Wrike tabs",
       "Preview caches",
       "Clear preview caches",
@@ -710,6 +750,9 @@ export const SettingsPanel = memo(function SettingsPanel({
                   </span>
                 </div>
               </div>
+              {diagnostics.activeWrikeTabId && (
+                <PageTimingDiagnostic key={diagnostics.activeWrikeTabId} tabId={diagnostics.activeWrikeTabId} />
+              )}
               <button
                 className="secondary-action"
                 disabled={diagnostics.pdfCacheEntries === 0 && diagnostics.spreadsheetCacheEntries === 0}

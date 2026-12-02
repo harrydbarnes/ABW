@@ -126,6 +126,7 @@
     setStatus(status);
   };
   const labels = {client:'Client Code', product:'Product Code', po:'PO Number', total:'Total PO value', plan:'Media plan budget (Total cost to client)', start:'Campaign Start Date', end:'Campaign End Date', media:'Media code', channel:'Channel-GRM-GBR-MCM-Digital Ops'};
+  const fieldKeys = new Map(Object.entries(labels).map(([key, label]) => [label.toLowerCase(), key]));
   const actionSelector = 'button,[role="button"],[title],[aria-label],[data-test-id],[data-testid]';
   const name = el => ['aria-label','title','data-test-id','data-testid'].map(a => el.getAttribute(a) || '').concat((el.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.textContent || '')).join(' ');
   const panelObserver = new MutationObserver(() => {
@@ -219,10 +220,15 @@
       return new URLSearchParams(lastValues);
     }
     const lines = panel.innerText.split(/\n/).map(line => line.trim()).filter(Boolean);
+    const fields = new Map();
+    for (let i = 0; i + 1 < lines.length; i++) {
+      const key = fieldKeys.get(lines[i].replace(/[\s*:]+$/, '').toLowerCase());
+      if (key && !fields.has(key)) fields.set(key, lines[i + 1].slice(0, 100));
+      if (fields.size === fieldKeys.size) break;
+    }
     const values = new URLSearchParams();
-    for (const [key, label] of Object.entries(labels)) {
-      const i = lines.findIndex(line => line.replace(/[\s*:]+$/, '').toLowerCase() === label.toLowerCase());
-      if (i >= 0 && lines[i + 1]) values.set(key, lines[i + 1].slice(0, 100));
+    for (const key of Object.keys(labels)) {
+      if (fields.has(key)) values.set(key, fields.get(key));
     }
     lastPanelEl = panel;
     lastPanelFingerprint = fingerprint;
@@ -319,12 +325,13 @@
       node.getAttribute('role') === 'dialog'
     );
   }
+  let anchorVisibilityFrame = 0;
   function handleDocumentMutations(mutations) {
+    if (document.hidden || scheduleTimer || rafId) return;
     if (
       !cachedAnchor?.isConnected ||
       !cachedPanel?.isConnected ||
-      location.href !== lastHref ||
-      cachedAnchor.getBoundingClientRect().width === 0
+      location.href !== lastHref
     ) {
       schedule();
       return;
@@ -343,6 +350,15 @@
         }
       }
     }
+    // Wrike can mutate several subtrees before one paint. Read anchor geometry once per frame.
+    if (!anchorVisibilityFrame) {
+      anchorVisibilityFrame = requestAnimationFrame(() => {
+        anchorVisibilityFrame = 0;
+        if (!document.hidden && !scheduleTimer && !rafId && !cachedAnchor?.getBoundingClientRect().width) {
+          schedule();
+        }
+      });
+    }
   }
   function start() {
     if (!style.isConnected) (document.head || document.documentElement)?.append(style);
@@ -350,6 +366,7 @@
     addEventListener('resize', schedule, { passive: true });
     addEventListener('hashchange', schedule);
     addEventListener('popstate', schedule);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(); });
     schedule();
     setInterval(() => { if (!document.hidden && panel) schedule(); }, 15000);
   }

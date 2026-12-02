@@ -1735,6 +1735,35 @@ fn wrike_tab_action(
     Ok(())
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WrikePageTiming {
+    first_byte_ms: Option<u64>,
+    load_ms: Option<u64>,
+    cached: u32,
+    transferred: u32,
+    unknown: u32,
+}
+
+#[tauri::command]
+async fn read_wrike_page_timing(app: AppHandle, tab_id: String) -> Result<WrikePageTiming, String> {
+    let label = wrike_tab_label(&tab_id)?;
+    let view = app.get_webview(&label).ok_or("Open a Wrike tab first.")?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    view.eval_with_callback(include_str!("wrike-page-timing.js"), move |result| {
+        let _ = sender.send(result);
+    })
+    .map_err(|error| error.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = receiver
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .map_err(|_| "Wrike did not respond. Open the tab and try again.")?;
+        serde_json::from_str(&result).map_err(|_| "No Wrike page timing is available.".to_owned())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 fn get_wrike_tab_state(
     state: State<'_, AppState>,
@@ -3540,6 +3569,7 @@ pub fn run() {
             delete_download,
             downloads_storage_stats,
             get_wrike_tab_state,
+            read_wrike_page_timing,
             get_settings,
             hide_wrike_tabs,
             updater::install_update,

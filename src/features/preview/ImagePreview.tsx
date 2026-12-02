@@ -83,9 +83,7 @@ export default memo(function ImagePreview({
         }
         const ext = record.extension.trim().toLowerCase();
         const mimeType = IMAGE_MIME_TYPES[ext] ?? "application/octet-stream";
-        const payload = new Uint8Array(bytes.byteLength);
-        payload.set(bytes);
-        const blob = new Blob([payload], { type: mimeType });
+        const blob = new Blob([bytes], { type: mimeType });
         createdUrl = URL.createObjectURL(blob);
         setObjectUrl(createdUrl);
         setLoading(false);

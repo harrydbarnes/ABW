@@ -9,6 +9,13 @@
     const host = String(window.location?.hostname || "").toLowerCase();
     return host === "wrike.com" || host.endsWith(".wrike.com");
   };
+  const abwIsTopFrame = (() => {
+    try {
+      return window === window.top;
+    } catch {
+      return false;
+    }
+  })();
   let abwSpellApplyTimer = 0;
   let abwThemeDetectTimer = 0;
   const abwWrikeThemeCatalog = [
@@ -582,10 +589,14 @@
     };
     const sidebarRoots = document.querySelectorAll('nav, aside, [class*="sidebar" i], [class*="navigation" i]');
     if (sidebarRoots.length) {
+      let lastScannedRoot = null;
       for (const root of sidebarRoots) {
+        // querySelectorAll returns document order. The outer walk already visited these text nodes.
+        if (lastScannedRoot?.contains(root)) continue;
         const rect = root.getBoundingClientRect?.();
-        if (rect && rect.width > 0 && rect.left < 420 && scanRoot(root)) {
-          return true;
+        if (rect && rect.width > 0 && rect.left < 420) {
+          if (scanRoot(root)) return true;
+          lastScannedRoot = root;
         }
       }
       return false;
@@ -781,6 +792,7 @@
     if (root instanceof Element && root.matches?.(abwEditableSelector)) {
       if (root.spellcheck !== enabled) root.spellcheck = enabled;
     }
+    if (root.childElementCount === 0) return;
     root.querySelectorAll?.(abwEditableSelector).forEach((element) => {
       if (element.spellcheck !== enabled) element.spellcheck = enabled;
     });
@@ -808,13 +820,16 @@
     if (!abwPendingSpellNodes.size || abwSpellApplyTimer) return;
     abwSpellApplyTimer = window.setTimeout(() => {
       abwSpellApplyTimer = 0;
-      const pending = Array.from(abwPendingSpellNodes);
-      abwPendingSpellNodes.clear();
-      for (const node of pending) {
-        if (node.isConnected) {
-          applySpellCheckToNode(node);
+      for (const node of abwPendingSpellNodes) {
+        if (!node.isConnected) continue;
+        if (abwPendingSpellNodes.size > 1 && node.childElementCount > 0) {
+          let ancestor = node.parentElement;
+          while (ancestor && !abwPendingSpellNodes.has(ancestor)) ancestor = ancestor.parentElement;
+          if (ancestor) continue;
         }
+        applySpellCheckToNode(node);
       }
+      abwPendingSpellNodes.clear();
     }, 150);
   };
   const findEditable = (element) => {
@@ -1606,15 +1621,20 @@
         subtree: true
       });
     }
-    const themeObserver = new MutationObserver(() => abwScheduleThemeDetect(200));
-    const themeObserverOptions = {
-      attributes: true,
-      attributeFilter: ["class", "style", "data-theme"]
-    };
-    if (document.documentElement) {
-      themeObserver.observe(document.documentElement, themeObserverOptions);
+    let themeObserver = null;
+    if (abwIsTopFrame) {
+      themeObserver = new MutationObserver(() => abwScheduleThemeDetect(200));
+      const themeObserverOptions = {
+        attributes: true,
+        attributeFilter: ["class", "style", "data-theme"]
+      };
+      if (document.documentElement) {
+        themeObserver.observe(document.documentElement, themeObserverOptions);
+      }
+      themeObserver.observe(document.body, themeObserverOptions);
     }
-    themeObserver.observe(document.body, themeObserverOptions);
+    let inboxPollTimer = 0;
+    let themePollTimer = 0;
     window.__abwSpellCleanup = () => {
       window.clearTimeout(abwSpellApplyTimer);
       abwSpellApplyTimer = 0;
@@ -1625,14 +1645,14 @@
       abwTaskInboxTimer = 0;
       window.clearTimeout(abwSchemeDrainTimer);
       abwSchemeDrainTimer = 0;
-      window.clearInterval(inboxPollTimer);
-      window.clearInterval(themePollTimer);
+      if (inboxPollTimer) window.clearInterval(inboxPollTimer);
+      if (themePollTimer) window.clearInterval(themePollTimer);
       if (abwCornerRafId) {
         window.cancelAnimationFrame(abwCornerRafId);
         abwCornerRafId = 0;
       }
       observer?.disconnect();
-      themeObserver.disconnect();
+      themeObserver?.disconnect();
       abwCornerResizeObserver?.disconnect();
     };
     if (!window.__abwContextMenuGuard) {
@@ -1697,23 +1717,26 @@
         abwScheduleTaskAndInbox(80);
       }
     };
-    window.addEventListener("load", () => abwScheduleThemeDetect(120), { once: true });
-    window.addEventListener("resize", handleResizeCornerSync);
-    window.addEventListener("hashchange", handleNavigationTaskSync);
-    window.addEventListener("popstate", handleNavigationTaskSync);
-    window.addEventListener("focus", handleVisibilityTaskSync);
-    document.addEventListener("visibilitychange", handleVisibilityTaskSync);
-    document.addEventListener("pointerdown", handlePointerDownCornerSync, { passive: true, capture: true });
-    document.addEventListener("pointermove", handlePointerMoveCornerSync, { passive: true, capture: true });
-    document.addEventListener("pointerup", handlePointerUpCornerSync, { passive: true, capture: true });
-    document.addEventListener("pointercancel", handlePointerUpCornerSync, { passive: true, capture: true });
-    document.addEventListener("transitionend", handleTransitionEndCornerSync, true);
-    const inboxPollTimer = window.setInterval(() => {
-      if (!document.hidden) abwScheduleTaskAndInbox(80);
-    }, 8000);
-    const themePollTimer = window.setInterval(() => {
-      if (!document.hidden) abwScheduleThemeDetect(80);
-    }, 60000);
+    const handleLoadThemeDetect = () => abwScheduleThemeDetect(120);
+    if (abwIsTopFrame) {
+      window.addEventListener("load", handleLoadThemeDetect, { once: true });
+      window.addEventListener("resize", handleResizeCornerSync);
+      window.addEventListener("hashchange", handleNavigationTaskSync);
+      window.addEventListener("popstate", handleNavigationTaskSync);
+      window.addEventListener("focus", handleVisibilityTaskSync);
+      document.addEventListener("visibilitychange", handleVisibilityTaskSync);
+      document.addEventListener("pointerdown", handlePointerDownCornerSync, { passive: true, capture: true });
+      document.addEventListener("pointermove", handlePointerMoveCornerSync, { passive: true, capture: true });
+      document.addEventListener("pointerup", handlePointerUpCornerSync, { passive: true, capture: true });
+      document.addEventListener("pointercancel", handlePointerUpCornerSync, { passive: true, capture: true });
+      document.addEventListener("transitionend", handleTransitionEndCornerSync, true);
+      inboxPollTimer = window.setInterval(() => {
+        if (!document.hidden) abwScheduleTaskAndInbox(80);
+      }, 8000);
+      themePollTimer = window.setInterval(() => {
+        if (!document.hidden) abwScheduleThemeDetect(80);
+      }, 60000);
+    }
     const handleWindowBlur = () => {
       closeDictionaryMenu();
       const active = document.activeElement;
@@ -1777,51 +1800,65 @@
     let openHtmObserver = null;
     let openHtmTimer = 0;
     let openHtmStopTimer = 0;
-    if (isLikelyOpenInterstitialPage() && !clickBrowserLink()) {
-      openHtmObserver = new MutationObserver(() => {
-        if (clickBrowserLink()) {
-          openHtmObserver?.disconnect();
-          openHtmObserver = null;
+    if (abwIsTopFrame) {
+      if (isLikelyOpenInterstitialPage() && !clickBrowserLink()) {
+        openHtmObserver = new MutationObserver(() => {
+          if (clickBrowserLink()) {
+            openHtmObserver?.disconnect();
+            openHtmObserver = null;
+            window.clearInterval(openHtmTimer);
+            openHtmTimer = 0;
+          }
+        });
+        openHtmObserver.observe(document.documentElement, { childList: true, subtree: true });
+        openHtmTimer = window.setInterval(() => {
+          if (clickBrowserLink()) {
+            window.clearInterval(openHtmTimer);
+            openHtmTimer = 0;
+            openHtmObserver?.disconnect();
+            openHtmObserver = null;
+          }
+        }, 100);
+        openHtmStopTimer = window.setTimeout(() => {
           window.clearInterval(openHtmTimer);
           openHtmTimer = 0;
-        }
-      });
-      openHtmObserver.observe(document.documentElement, { childList: true, subtree: true });
-      openHtmTimer = window.setInterval(() => {
-        if (clickBrowserLink()) {
-          window.clearInterval(openHtmTimer);
-          openHtmTimer = 0;
           openHtmObserver?.disconnect();
           openHtmObserver = null;
-        }
-      }, 100);
-      openHtmStopTimer = window.setTimeout(() => {
-        window.clearInterval(openHtmTimer);
-        openHtmTimer = 0;
-        openHtmObserver?.disconnect();
-        openHtmObserver = null;
-      }, 6000);
+        }, 6000);
+      }
     }
-    const earlyCornerTimer = window.setTimeout(abwScheduleCornerSync, 900);
+    let earlyCornerTimer = 0;
+    if (abwIsTopFrame) {
+      earlyCornerTimer = window.setTimeout(abwScheduleCornerSync, 900);
+    }
     const prevCleanup = window.__abwSpellCleanup;
     window.__abwSpellCleanup = () => {
-      window.clearInterval(inboxPollTimer);
-      window.clearTimeout(earlyCornerTimer);
+      if (inboxPollTimer) window.clearInterval(inboxPollTimer);
+      if (earlyCornerTimer) window.clearTimeout(earlyCornerTimer);
       window.clearInterval(openHtmTimer);
       window.clearTimeout(openHtmStopTimer);
       openHtmObserver?.disconnect();
       openHtmObserver = null;
       window.removeEventListener("blur", handleWindowBlur);
-      window.removeEventListener("resize", handleResizeCornerSync);
-      document.removeEventListener("pointerdown", handlePointerDownCornerSync, true);
-      document.removeEventListener("pointermove", handlePointerMoveCornerSync, true);
-      document.removeEventListener("pointerup", handlePointerUpCornerSync, true);
-      document.removeEventListener("pointercancel", handlePointerUpCornerSync, true);
-      document.removeEventListener("transitionend", handleTransitionEndCornerSync, true);
+      if (abwIsTopFrame) {
+        window.removeEventListener("load", handleLoadThemeDetect);
+        window.removeEventListener("resize", handleResizeCornerSync);
+        window.removeEventListener("hashchange", handleNavigationTaskSync);
+        window.removeEventListener("popstate", handleNavigationTaskSync);
+        window.removeEventListener("focus", handleVisibilityTaskSync);
+        document.removeEventListener("visibilitychange", handleVisibilityTaskSync);
+        document.removeEventListener("pointerdown", handlePointerDownCornerSync, true);
+        document.removeEventListener("pointermove", handlePointerMoveCornerSync, true);
+        document.removeEventListener("pointerup", handlePointerUpCornerSync, true);
+        document.removeEventListener("pointercancel", handlePointerUpCornerSync, true);
+        document.removeEventListener("transitionend", handleTransitionEndCornerSync, true);
+      }
       prevCleanup?.();
     };
-    abwScheduleCornerSync();
-    abwScheduleThemeDetect(350);
+    if (abwIsTopFrame) {
+      abwScheduleCornerSync();
+      abwScheduleThemeDetect(350);
+    }
     if (abwAutoDownload) {
       window.setTimeout(() => {
         const pageIdentity = `${document.title} ${window.location.href}`;

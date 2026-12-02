@@ -16,10 +16,7 @@ import { Menu } from "@tauri-apps/api/menu";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { MaterialIcon, NavIcon, WindowControls } from "./components/AppIcons";
 import { AbwWordmark } from "./components/AbwWordmark";
-import { WelcomeModal } from "./components/WelcomeModal";
 import { DEFAULT_SETTINGS } from "./data/demo";
-import { FilesLibrary } from "./features/files/FilesLibrary";
-import { SettingsPanel } from "./features/settings/SettingsPanel";
 import {
   checkForAppUpdate,
   clearUnpinnedDownloads,
@@ -86,9 +83,21 @@ import type {
   WrikeSession,
 } from "./types";
 
-const PreviewPanel = lazy(() => import("./features/preview/PreviewPanel"));
-const TicketDrawerModal = lazy(() => import("./features/tickets/TicketDrawerModal"));
-const FinanceDashboard = lazy(() => import("./features/finance/FinanceDashboard"));
+const loadPreviewPanel = () => import("./features/preview/PreviewPanel");
+const loadTicketDrawerModal = () => import("./features/tickets/TicketDrawerModal");
+const loadFinanceDashboard = () => import("./features/finance/FinanceDashboard");
+const loadSettingsPanel = () => import("./features/settings/SettingsPanel");
+const loadFilesLibrary = () =>
+  import("./features/files/FilesLibrary").then((module) => ({ default: module.FilesLibrary }));
+const loadWelcomeModal = () =>
+  import("./components/WelcomeModal").then((module) => ({ default: module.WelcomeModal }));
+
+const PreviewPanel = lazy(loadPreviewPanel);
+const TicketDrawerModal = lazy(loadTicketDrawerModal);
+const FinanceDashboard = lazy(loadFinanceDashboard);
+const SettingsPanel = lazy(loadSettingsPanel);
+const FilesLibrary = lazy(loadFilesLibrary);
+const WelcomeModal = lazy(loadWelcomeModal);
 const WRIKE_HOME = "https://www.wrike.com/workspace.htm";
 
 function extractWrikeTicketMetadata(title: string, url: string): { client?: string; details?: string } {
@@ -167,7 +176,10 @@ function isPrivacyErrorTab(tab: WrikeTab): boolean {
   );
 }
 
-function applyWrikeTabUpdate(tab: WrikeTab, update: WrikeTabUpdate): WrikeTab {
+function applyWrikeTabUpdate(tabs: WrikeTab[], update: WrikeTabUpdate): WrikeTab[] {
+  const index = tabs.findIndex((candidate) => candidate.id === update.tabId);
+  if (index === -1) return tabs;
+  const tab = tabs[index];
   const nextTitle = update.title.trim();
   const isTitleLoading = tab.mode === "readOnly" ? false : update.isTitleLoading;
   const title =
@@ -176,7 +188,12 @@ function applyWrikeTabUpdate(tab: WrikeTab, update: WrikeTabUpdate): WrikeTab {
       : isTitleLoading
         ? tab.title || nextTitle || "Wrike"
         : nextTitle || tab.title || "Wrike";
-  return {
+  if (
+    title === tab.title && isTitleLoading === tab.isTitleLoading && update.url === tab.url &&
+    update.canGoBack === tab.canGoBack && update.canGoForward === tab.canGoForward
+  ) return tabs;
+  const next = tabs.slice();
+  next[index] = {
     ...tab,
     canGoBack: update.canGoBack,
     canGoForward: update.canGoForward,
@@ -184,6 +201,7 @@ function applyWrikeTabUpdate(tab: WrikeTab, update: WrikeTabUpdate): WrikeTab {
     title,
     url: update.url,
   };
+  return next;
 }
 
 export function App() {
@@ -780,11 +798,7 @@ export function App() {
     );
     registerUnsubscriber(
       subscribeToWrikeTabUpdates((update) => {
-        setWrikeTabs((current) =>
-          current.map((tab) =>
-            tab.id === update.tabId ? applyWrikeTabUpdate(tab, update) : tab,
-          ),
-        );
+        setWrikeTabs((current) => applyWrikeTabUpdate(current, update));
         const cleanTitle = update.title.trim();
         const targetUrl = update.url?.trim() ?? "";
         if (
@@ -2636,6 +2650,8 @@ export function App() {
               <button
                 className={`nav-item ${ticketModal === "favorites" ? "selected" : ""}`}
                 onClick={() => void openTicketModal("favorites")}
+                onFocus={() => void loadTicketDrawerModal()}
+                onPointerEnter={() => void loadTicketDrawerModal()}
                 title="Favourited tickets"
               >
                 <MaterialIcon kind="star" />
@@ -2645,6 +2661,8 @@ export function App() {
             <button
               className={`nav-item ${ticketModal === "history" ? "selected" : ""}`}
               onClick={() => void openTicketModal("history")}
+              onFocus={() => void loadTicketDrawerModal()}
+              onPointerEnter={() => void loadTicketDrawerModal()}
               title="Ticket visit history"
             >
               <MaterialIcon kind="history" />
@@ -2653,6 +2671,14 @@ export function App() {
             <button
               className={`nav-item ${!ticketModal && screen === "files" ? "selected" : ""}`}
               onClick={() => void showLocalScreen("files")}
+              onFocus={() => {
+                void loadFilesLibrary();
+                void loadPreviewPanel();
+              }}
+              onPointerEnter={() => {
+                void loadFilesLibrary();
+                void loadPreviewPanel();
+              }}
             >
               <MaterialIcon kind="description" />
               Files
@@ -2661,6 +2687,8 @@ export function App() {
               <button
                 className={`nav-item ${!ticketModal && screen === "finance" ? "selected" : ""}`}
                 onClick={() => void showLocalScreen("finance")}
+                onFocus={() => void loadFinanceDashboard()}
+                onPointerEnter={() => void loadFinanceDashboard()}
                 title="MQS Invoice Queries & Prisma Orders"
               >
                 <MaterialIcon kind="finance" />
@@ -2673,6 +2701,8 @@ export function App() {
             <button
               className={`nav-item ${!ticketModal && screen === "settings" ? "selected" : ""}`}
               onClick={() => void showLocalScreen("settings")}
+              onFocus={() => void loadSettingsPanel()}
+              onPointerEnter={() => void loadSettingsPanel()}
               title={
                 appUpdate.phase === "available" && appUpdate.latestVersion
                   ? `Settings (Update v${appUpdate.latestVersion} available)`
@@ -2720,6 +2750,8 @@ export function App() {
               <button
                 className={`topbar-menu-item ${ticketModal === "favorites" ? "selected" : ""}`}
                 onClick={() => void openTicketModal("favorites")}
+                onFocus={() => void loadTicketDrawerModal()}
+                onPointerEnter={() => void loadTicketDrawerModal()}
               >
                 <MaterialIcon kind="star" />
                 <span>Favourites</span>
@@ -2728,6 +2760,8 @@ export function App() {
             <button
               className={`topbar-menu-item ${ticketModal === "history" ? "selected" : ""}`}
               onClick={() => void openTicketModal("history")}
+              onFocus={() => void loadTicketDrawerModal()}
+              onPointerEnter={() => void loadTicketDrawerModal()}
             >
               <MaterialIcon kind="history" />
               <span>History</span>
@@ -2735,6 +2769,14 @@ export function App() {
             <button
               className={`topbar-menu-item ${!ticketModal && screen === "files" ? "selected" : ""}`}
               onClick={() => void showLocalScreen("files")}
+              onFocus={() => {
+                void loadFilesLibrary();
+                void loadPreviewPanel();
+              }}
+              onPointerEnter={() => {
+                void loadFilesLibrary();
+                void loadPreviewPanel();
+              }}
             >
               <MaterialIcon kind="description" />
               <span>Files</span>
@@ -2743,6 +2785,8 @@ export function App() {
               <button
                 className={`topbar-menu-item ${!ticketModal && screen === "finance" ? "selected" : ""}`}
                 onClick={() => void showLocalScreen("finance")}
+                onFocus={() => void loadFinanceDashboard()}
+                onPointerEnter={() => void loadFinanceDashboard()}
               >
                 <MaterialIcon kind="finance" />
                 <span>Finance</span>
@@ -2754,6 +2798,8 @@ export function App() {
             <button
               className={`topbar-menu-item ${!ticketModal && screen === "settings" ? "selected" : ""}`}
               onClick={() => void showLocalScreen("settings")}
+              onFocus={() => void loadSettingsPanel()}
+              onPointerEnter={() => void loadSettingsPanel()}
             >
               <MaterialIcon kind="settings" />
               <span>Settings</span>
@@ -3020,26 +3066,28 @@ export function App() {
                 {selectedRecord ? `Preview: ${selectedRecord.fileName}` : "Preview"}
               </button>
             </div>
-            <FilesLibrary
-              downloads={visibleDownloads}
-              filter={filter}
-              onActivate={(id) => {
-                setSelectedId(id);
-                setCompactFilesPane("preview");
-              }}
-              onDelete={removeDownloadedFile}
-              onFilterChange={setFilter}
-              onOpenSourceTask={(record) => void openRecordSourceTask(record)}
-              onReveal={revealDownloadedFile}
-              onSearchChange={setSearch}
-              onSelect={setSelectedId}
-              onShowPreviewedChange={setShowPreviewedFiles}
-              onTogglePin={togglePinnedDownload}
-              pinnedIds={settings.pinnedDownloadIds}
-              search={search}
-              selectedId={selectedRecord?.id ?? null}
-              showPreviewed={showPreviewedFiles}
-            />
+            <Suspense fallback={<div className="files-library loading">Loading files…</div>}>
+              <FilesLibrary
+                downloads={visibleDownloads}
+                filter={filter}
+                onActivate={(id) => {
+                  setSelectedId(id);
+                  setCompactFilesPane("preview");
+                }}
+                onDelete={removeDownloadedFile}
+                onFilterChange={setFilter}
+                onOpenSourceTask={(record) => void openRecordSourceTask(record)}
+                onReveal={revealDownloadedFile}
+                onSearchChange={setSearch}
+                onSelect={setSelectedId}
+                onShowPreviewedChange={setShowPreviewedFiles}
+                onTogglePin={togglePinnedDownload}
+                pinnedIds={settings.pinnedDownloadIds}
+                search={search}
+                selectedId={selectedRecord?.id ?? null}
+                showPreviewed={showPreviewedFiles}
+              />
+            </Suspense>
             <div
               aria-label="Resize file list and preview pane"
               aria-orientation="vertical"
@@ -3110,36 +3158,41 @@ export function App() {
           </Suspense>
         ) : (
           <div className="settings-screen">
-            <SettingsPanel
-              appVersion={APP_VERSION}
-              clearingDownloads={clearingDownloads}
-              diagnostics={{
-                totalTabs: wrikeTabs.length,
-                initializedTabs: wrikeTabs.filter((tab) => initializedTabIdsRef.current.has(tab.id)).length,
-                suspendedTabs: suspendedTabIds.length,
-                startupReadyMs,
-                pdfCacheEntries: cacheStats.pdfEntries,
-                pdfCacheBytes: cacheStats.pdfBytes,
-                spreadsheetCacheEntries: cacheStats.spreadsheetEntries,
-                spreadsheetCacheBytes: cacheStats.spreadsheetBytes,
-                onClearPreviewCaches: () => {
-                  clearAllPreviewCaches();
-                  setDiagnosticsVersion((current) => current + 1);
-                  setNotice("In-memory preview caches cleared.");
-                },
-              }}
-              downloadsStats={downloadsStats}
-              settings={settings}
-              updateState={appUpdate}
-              onChange={(next) => void updateSettings(next)}
-              onCheckForUpdates={() => void runUpdateCheck(true)}
-              onClearUnpinnedDownloads={handleClearUnpinnedDownloads}
-              onInstallUpdate={() => void startUpdateInstall()}
-              onOpenDownloadsFolder={handleOpenDownloadsFolder}
-              onPreviewOnboarding={() => setWelcomeMode("preview")}
-              onResetApp={() => void handleResetApp()}
-              onTestNotification={() => void testNotification()}
-            />
+            <Suspense fallback={<p role="status">Opening settings…</p>}>
+              <SettingsPanel
+                appVersion={APP_VERSION}
+                clearingDownloads={clearingDownloads}
+                diagnostics={{
+                  totalTabs: wrikeTabs.length,
+                  initializedTabs: wrikeTabs.filter((tab) => initializedTabIdsRef.current.has(tab.id)).length,
+                  suspendedTabs: suspendedTabIds.length,
+                  startupReadyMs,
+                  activeWrikeTabId: isDesktopRuntime() && initializedTabIdsRef.current.has(activeWrikeTabId)
+                    ? activeWrikeTabId
+                    : null,
+                  pdfCacheEntries: cacheStats.pdfEntries,
+                  pdfCacheBytes: cacheStats.pdfBytes,
+                  spreadsheetCacheEntries: cacheStats.spreadsheetEntries,
+                  spreadsheetCacheBytes: cacheStats.spreadsheetBytes,
+                  onClearPreviewCaches: () => {
+                    clearAllPreviewCaches();
+                    setDiagnosticsVersion((current) => current + 1);
+                    setNotice("In-memory preview caches cleared.");
+                  },
+                }}
+                downloadsStats={downloadsStats}
+                settings={settings}
+                updateState={appUpdate}
+                onChange={(next) => void updateSettings(next)}
+                onCheckForUpdates={() => void runUpdateCheck(true)}
+                onClearUnpinnedDownloads={handleClearUnpinnedDownloads}
+                onInstallUpdate={() => void startUpdateInstall()}
+                onOpenDownloadsFolder={handleOpenDownloadsFolder}
+                onPreviewOnboarding={() => setWelcomeMode("preview")}
+                onResetApp={() => void handleResetApp()}
+                onTestNotification={() => void testNotification()}
+              />
+            </Suspense>
           </div>
         )}
       </main>
@@ -3157,7 +3210,9 @@ export function App() {
         </Suspense>
       ) : null}
       {welcomeMode && !isLaunchSplashVisible ? (
-        <WelcomeModal onContinue={(openSettings) => void dismissWelcomeModal(openSettings)} />
+        <Suspense fallback={null}>
+          <WelcomeModal onContinue={(openSettings) => void dismissWelcomeModal(openSettings)} />
+        </Suspense>
       ) : null}
     </div>
     {isLaunchSplashVisible ? (
