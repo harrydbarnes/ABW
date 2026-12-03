@@ -103,7 +103,8 @@ pub fn run_job_for_tab(
     mut report_progress: impl FnMut(&'static str),
 ) -> Option<&'static str> {
     let lookup_budget = Duration::from_secs(25);
-    let mut deadline = requested_at + lookup_budget;
+    // The compatibility alarm runs every 30 seconds when the watch is unavailable.
+    let mut deadline = requested_at + Duration::from_secs(36);
     if counter.load(Ordering::SeqCst) != generation {
         return None;
     }
@@ -144,7 +145,7 @@ pub fn run_job_for_tab(
                     deadline = if status == "checking" {
                         Instant::now() + lookup_budget
                     } else {
-                        requested_at + PRISMA_WAIT
+                        Instant::now() + PRISMA_WAIT
                     };
                     report_progress(status);
                 }

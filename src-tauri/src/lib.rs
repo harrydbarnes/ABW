@@ -1935,11 +1935,14 @@ fn open_wrike_at(
                     let mut booking = serde_json::Map::new();
                     let mut automatic_id = None;
                     let mut cancelled_id = None;
+                    let mut signin_id = None;
                     for (key, value) in url::form_urlencoded::parse(params.as_bytes()) {
                         if key == "automatic" {
                             automatic_id = Uuid::parse_str(&value).ok();
                         } else if key == "automaticCancel" {
                             cancelled_id = Uuid::parse_str(&value).ok();
+                        } else if key == "automaticSignIn" {
+                            signin_id = Uuid::parse_str(&value).ok();
                         } else if matches!(
                             key.as_ref(),
                             "media" | "client" | "product" | "po" | "start" | "end" | "total" | "plan"
@@ -1950,6 +1953,22 @@ fn open_wrike_at(
                                 serde_json::Value::String(value.into_owned()),
                             );
                         }
+                    }
+                    if let Some(id) = signin_id {
+                        if from_wrike
+                            && url.as_str().len() < 8192
+                            && navigation_context
+                                .po_request_id
+                                .lock()
+                                .is_ok_and(|current| *current == Some(id))
+                        {
+                            let prisma = Url::parse("https://go.mediaocean.com/campaign-management/#osAppId=prsm-cm-spa&osPspId=cm-dashboard&route=campaigns")
+                                .expect("valid Prisma Campaign Management URL");
+                            if open_po_in_chrome(&prisma).is_err() {
+                                navigation_app.dialog().message("Unable to open Chrome for Prisma sign-in.").show(|_| {});
+                            }
+                        }
+                        return false;
                     }
                     if let Some(id) = cancelled_id {
                         if from_wrike {

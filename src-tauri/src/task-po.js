@@ -162,6 +162,7 @@
       unavailable: ['Check PO', 'CanvasText'],
     };
     const [label, color] = states[status] || states.unavailable;
+    button.dataset.abwPoStatus = status;
     if (status === 'checking' || status === 'connecting') button.setAttribute('aria-busy', 'true');
     else button.removeAttribute('aria-busy');
     if (button.textContent !== label) button.textContent = label;
@@ -346,7 +347,7 @@
     }
     const id = crypto.randomUUID();
     pendingId = id;
-    armPendingTimeout(id, 26000);
+    armPendingTimeout(id, 37000);
     values.set('automatic', id);
     setStatus('connecting');
     explainSlowConnection(id);
@@ -356,6 +357,10 @@
     event.preventDefault();
     event.stopPropagation();
     if (!panel || pendingManualCheck) return;
+    if (pendingId && button.dataset.abwPoStatus === 'signin') {
+      location.assign(handoff + new URLSearchParams({ automaticSignIn: pendingId }));
+      return;
+    }
     if (pendingId) {
       clearPending(true);
       setStatus('unavailable');

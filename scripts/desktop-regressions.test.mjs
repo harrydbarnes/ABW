@@ -442,6 +442,7 @@ test('PO button shows busy while connecting and checking and clears it while wai
   const attributes = new Map();
   const button = {
     style: {},
+    dataset: {},
     setAttribute: (name, value) => attributes.set(name, value),
     removeAttribute: name => attributes.delete(name),
   };
@@ -469,18 +470,23 @@ test('automatic PO wait explains the Prisma requirement once, keeps the pending 
   const code = readFileSync(new URL('../src-tauri/src/task-po.js', import.meta.url), 'utf8');
   const start = code.indexOf('  const handoff =');
   const end = code.indexOf('  const labels =', start);
+  const clickStart = code.indexOf('  button.onclick = event =>');
+  const clickEnd = code.indexOf('  let scheduleTimer', clickStart);
   const storage = new Map();
   const window = {};
   const button = { style: {}, dataset: {}, setAttribute() {}, removeAttribute() {} };
+  const navigations = [];
   let callback;
-  const explainSlowConnection = new Function('window', 'button', 'localStorage', 'clearTimeout', 'setTimeout', `
+  const explainSlowConnection = new Function('window', 'button', 'localStorage', 'clearTimeout', 'setTimeout', 'location', `
     let pendingId = 'first', pendingTimer, nextCheck;
+    const panel = {}, pendingManualCheck = false;
     ${code.slice(start, end)}
+    ${code.slice(clickStart, clickEnd)}
     return explainSlowConnection;
   `)(window, button, { getItem: (k) => storage.get(k), setItem: (k,v) => storage.set(k,v) }, () => {}, (fn) => {
     callback = fn;
     return 1;
-  });
+  }, { assign: url => navigations.push(url) });
   explainSlowConnection('stale');
   callback();
   assert.equal(button.dataset.abwTip, undefined);
@@ -495,6 +501,11 @@ test('automatic PO wait explains the Prisma requirement once, keeps the pending 
   assert.equal(button.dataset.abwTip, undefined);
   window.__abwReceivePoProgress('first', 'needs_prisma');
   assert.equal(button.dataset.abwTip, undefined);
+  window.__abwReceivePoProgress('first', 'signin');
+  assert.equal(button.textContent, 'Sign in to Prisma');
+  button.onclick({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(navigations.length, 1);
+  assert.match(navigations[0], /automaticSignIn=first$/);
   window.__abwReceivePoStatus('first', 'checked');
   assert.match(button.textContent, /PO Checked/);
 });

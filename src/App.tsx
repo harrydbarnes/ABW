@@ -3184,7 +3184,7 @@ export function App() {
                 </span>
               </div>
             ) : null}
-            {!isLaunchSplashVisible ? (
+            {!isLaunchSplashVisible && !ticketModal && !quickSwitchOpen ? (
               <>
                 <NavIcon kind="home" />
                 <h1>Wrike</h1>
