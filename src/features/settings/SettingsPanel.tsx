@@ -220,6 +220,14 @@ export default memo(function SettingsPanel({
     "Use native Wrike viewer for images",
     "Open image attachments in Wrike's built-in viewer instead of downloading them into ABW's file preview.",
   );
+  const showBlockWrikeTrackers = matchesSearch(
+    query,
+    "Block Wrike analytics & ad trackers",
+    "Google Tag Manager",
+    "Google Ads",
+    "Amplitude",
+    "Block third-party Google Tag Manager, Google Ads, and Amplitude requests inside Wrike tabs for faster loading. Reload open tabs to apply to scripts already loaded.",
+  );
   const showSuspendInactiveTabs = matchesSearch(
     query,
     "Suspend inactive background tabs",
@@ -249,6 +257,7 @@ export default memo(function SettingsPanel({
     showExternalLinks ||
     showCustomContextMenu ||
     showNativeImageViewer ||
+    showBlockWrikeTrackers ||
     showSuspendInactiveTabs ||
     showSuspendSelectedTab ||
     showStartupTabs;
@@ -506,6 +515,15 @@ export default memo(function SettingsPanel({
               onChange={(useNativeWrikeImageViewer) =>
                 onChange({ ...settings, useNativeWrikeImageViewer })
               }
+              query={query}
+            />
+          </AnimatedSettingItem>
+          <AnimatedSettingItem visible={showBlockWrikeTrackers || showAbwPrefsHeader}>
+            <SettingToggle
+              checked={settings.blockWrikeTrackers}
+              description="Block third-party Google Tag Manager, Google Ads, and Amplitude requests inside Wrike tabs for faster loading. Reload open tabs to apply to scripts already loaded."
+              label="Block Wrike analytics & ad trackers"
+              onChange={(blockWrikeTrackers) => onChange({ ...settings, blockWrikeTrackers })}
               query={query}
             />
           </AnimatedSettingItem>

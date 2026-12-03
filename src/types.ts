@@ -50,6 +50,7 @@ export interface Settings {
   openExternalLinksInBrowser: boolean;
   customContextMenu: boolean;
   useNativeWrikeImageViewer: boolean;
+  blockWrikeTrackers: boolean;
   autoCheckForUpdates: boolean;
   autoMatchWrikeTheme: boolean;
   enableFinanceTab: boolean;

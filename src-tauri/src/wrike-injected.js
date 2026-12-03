@@ -17,6 +17,92 @@
     }
   })();
   let abwSpellApplyTimer = 0;
+  const abwIsBlockedTrackerUrl = (raw) => {
+    if (!raw) return false;
+    try {
+      const parsed = new URL(String(raw), window.location?.href || "https://www.wrike.com");
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      return /^(?:.+\.)?(?:googletagmanager\.com|googlesyndication\.com|amplitude\.com)$/i.test(
+        parsed.hostname
+      );
+    } catch {
+      return false;
+    }
+  };
+  if (abwIsWrikeHost() && !window.__abwTrackerBlockerInstalled) {
+    window.__abwTrackerBlockerInstalled = true;
+    const isBlockingEnabled = () => window.__abwBlockWrikeTrackers !== false;
+    if (typeof window.fetch === "function") {
+      const origFetch = window.fetch.bind(window);
+      window.fetch = function (input, init) {
+        const reqUrl = typeof input === "string" ? input : input?.url;
+        if (isBlockingEnabled() && abwIsBlockedTrackerUrl(reqUrl)) {
+          return Promise.resolve(new Response("", { status: 204, statusText: "No Content" }));
+        }
+        return origFetch(input, init);
+      };
+    }
+    if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+      const origSendBeacon = navigator.sendBeacon.bind(navigator);
+      navigator.sendBeacon = function (url, data) {
+        if (isBlockingEnabled() && abwIsBlockedTrackerUrl(url)) {
+          return true;
+        }
+        return origSendBeacon(url, data);
+      };
+    }
+    if (typeof XMLHttpRequest === "function" && XMLHttpRequest.prototype) {
+      const origOpen = XMLHttpRequest.prototype.open;
+      const origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function (method, url) {
+        this.__abwBlockedTracker = abwIsBlockedTrackerUrl(url);
+        return origOpen.apply(this, arguments);
+      };
+      XMLHttpRequest.prototype.send = function () {
+        if (this.__abwBlockedTracker && isBlockingEnabled()) {
+          window.setTimeout(() => {
+            try {
+              Object.defineProperty(this, "readyState", { configurable: true, value: 4 });
+              Object.defineProperty(this, "status", { configurable: true, value: 204 });
+              this.dispatchEvent(new Event("load"));
+              this.dispatchEvent(new Event("loadend"));
+            } catch {}
+          }, 0);
+          return;
+        }
+        return origSend.apply(this, arguments);
+      };
+    }
+    if (typeof Node === "function" && Node.prototype) {
+      const shouldBlockScript = (node) =>
+        isBlockingEnabled() &&
+        node?.nodeType === 1 &&
+        node.tagName === "SCRIPT" &&
+        abwIsBlockedTrackerUrl(node.src || node.getAttribute?.("src"));
+      const neuterScript = (node) => {
+        try {
+          node.removeAttribute?.("src");
+          node.type = "text/abw-blocked";
+          window.setTimeout(() => {
+            try {
+              node.dispatchEvent(new Event("load"));
+            } catch {}
+          }, 0);
+        } catch {}
+        return node;
+      };
+      const origAppendChild = Node.prototype.appendChild;
+      Node.prototype.appendChild = function (node) {
+        if (shouldBlockScript(node)) return neuterScript(node);
+        return origAppendChild.call(this, node);
+      };
+      const origInsertBefore = Node.prototype.insertBefore;
+      Node.prototype.insertBefore = function (node, ref) {
+        if (shouldBlockScript(node)) return neuterScript(node);
+        return origInsertBefore.call(this, node, ref);
+      };
+    }
+  }
   let abwThemeDetectTimer = 0;
   const abwWrikeThemeCatalog = [
     { id: "default", rgb: [16, 29, 62], patterns: [/\bdark[\s_-]*blue\b/i] },
@@ -1618,6 +1704,21 @@
     }
   };
   const start = () => {
+    if (abwIsTopFrame && abwIsWrikeHost() && document.head && !document.head.querySelector('link[data-abw-preconnect="1"]')) {
+      const origins = ["https://sst.wrike.com", "https://cdn.wrike.com"];
+      const host = String(window.location?.hostname || "").toLowerCase();
+      if (/^app-[a-z0-9-]+\.wrike\.com$/i.test(host)) {
+        origins.push(`https://storage.${host}`);
+      }
+      for (const origin of origins) {
+        const link = document.createElement("link");
+        link.rel = "preconnect";
+        link.href = origin;
+        link.crossOrigin = "anonymous";
+        link.dataset.abwPreconnect = "1";
+        document.head.appendChild(link);
+      }
+    }
     apply();
     let observer = null;
     if (document.body) {
@@ -1712,7 +1813,15 @@
     const handlePointerUpCornerSync = () => {
       abwCornerDragActive = false;
     };
-    const handleTransitionEndCornerSync = () => {
+    const handleTransitionEndCornerSync = (event) => {
+      if (
+        event?.propertyName &&
+        !/^(?:width|min-width|max-width|left|right|transform|margin-left|flex-basis|grid-template-columns)$/i.test(
+          event.propertyName
+        )
+      ) {
+        return;
+      }
       abwScheduleCornerSync();
     };
     const handleNavigationTaskSync = () => {

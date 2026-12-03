@@ -628,4 +628,32 @@ test('Open in Prisma appears before top-right link icon for nested Prisma Link r
   }
 });
 
+test('injected Wrike performance guards block only configured trackers, add preconnects, and narrow PO/transition work', () => {
+  const fnStart = source.indexOf('const abwIsBlockedTrackerUrl =');
+  const fnEnd = source.indexOf('if (abwIsWrikeHost() && !window.__abwTrackerBlockerInstalled)', fnStart);
+  assert.ok(fnStart >= 0 && fnEnd > fnStart);
+  const abwIsBlockedTrackerUrl = new Function('window', `${source.slice(fnStart, fnEnd)}; return abwIsBlockedTrackerUrl;`)({
+    location: { href: 'https://app-eu.wrike.com/workspace.htm' },
+  });
+
+  assert.equal(abwIsBlockedTrackerUrl('https://www.googletagmanager.com/gtm.js?id=1'), true);
+  assert.equal(abwIsBlockedTrackerUrl('https://pagead2.googlesyndication.com/ccm/collect'), true);
+  assert.equal(abwIsBlockedTrackerUrl('https://api2.amplitude.com/2/httpapi'), true);
+  assert.equal(abwIsBlockedTrackerUrl('https://gs.amplitude.com/sdk/v1/decide'), true);
+
+  assert.equal(abwIsBlockedTrackerUrl('https://sst.wrike.com/frontend/app.js'), false);
+  assert.equal(abwIsBlockedTrackerUrl('https://app-eu.wrike.com/ui/table_view'), false);
+  assert.equal(abwIsBlockedTrackerUrl('https://go.mediaocean.com/campaign-management/'), false);
+  assert.equal(abwIsBlockedTrackerUrl('https://static.ada.support/embed2.js'), false);
+
+  assert.match(source, /window\.__abwBlockWrikeTrackers !== false/);
+  assert.match(source, /https:\/\/sst\.wrike\.com/);
+  assert.match(source, /https:\/\/cdn\.wrike\.com/);
+  assert.match(source, /handleTransitionEndCornerSync = \(event\) =>/);
+
+  const poSource = readFileSync(new URL('../src-tauri/src/task-po.js', import.meta.url), 'utf8');
+  assert.match(poSource, /const closeSelector =/);
+  assert.match(poSource, /querySelectorAll\(closeSelector\)/);
+});
+
 

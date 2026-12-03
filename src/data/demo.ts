@@ -63,6 +63,7 @@ export const DEFAULT_SETTINGS: Settings = {
   openExternalLinksInBrowser: true,
   customContextMenu: true,
   useNativeWrikeImageViewer: true,
+  blockWrikeTrackers: true,
   autoCheckForUpdates: true,
   autoMatchWrikeTheme: true,
   enableFinanceTab: false,

@@ -158,6 +158,8 @@ struct Settings {
     custom_context_menu: bool,
     #[serde(default = "default_true")]
     use_native_wrike_image_viewer: bool,
+    #[serde(default = "default_true")]
+    block_wrike_trackers: bool,
     #[serde(default = "default_theme")]
     theme: String,
     custom_dictionary: Vec<String>,
@@ -234,6 +236,7 @@ impl Default for Settings {
             suspend_selected_tab_on_local_screens: false,
             custom_context_menu: true,
             use_native_wrike_image_viewer: true,
+            block_wrike_trackers: true,
             theme: "default".to_owned(),
             custom_dictionary: Vec::new(),
             startup_tab_urls: default_startup_tab_urls(),
@@ -279,6 +282,7 @@ impl Settings {
                 == other.suspend_selected_tab_on_local_screens
             && self.custom_context_menu == other.custom_context_menu
             && self.use_native_wrike_image_viewer == other.use_native_wrike_image_viewer
+            && self.block_wrike_trackers == other.block_wrike_trackers
             && self.theme == other.theme
             && self.custom_dictionary == other.custom_dictionary
             && self.startup_tab_urls == other.startup_tab_urls
@@ -1062,6 +1066,14 @@ async fn update_settings(app: AppHandle, mut settings: Settings) -> Result<Setti
             };
             broadcast_to_wrike_webviews(&app, state.inner(), image_viewer_script);
         }
+        if previous.block_wrike_trackers != settings.block_wrike_trackers {
+            let trackers_script = if settings.block_wrike_trackers {
+                "window.__abwBlockWrikeTrackers = true;"
+            } else {
+                "window.__abwBlockWrikeTrackers = false;"
+            };
+            broadcast_to_wrike_webviews(&app, state.inner(), trackers_script);
+        }
         if settings.auto_match_wrike_theme && !previous.auto_match_wrike_theme {
             broadcast_to_wrike_webviews(
                 &app,
@@ -1171,9 +1183,15 @@ async fn reset_app(app: AppHandle) -> Result<Settings, String> {
         } else {
             "window.__abwUseNativeWrikeImageViewer = false;"
         };
+        let trackers_script = if defaults.block_wrike_trackers {
+            "window.__abwBlockWrikeTrackers = true;"
+        } else {
+            "window.__abwBlockWrikeTrackers = false;"
+        };
         broadcast_to_wrike_webviews(&app, state.inner(), spell_script);
         broadcast_to_wrike_webviews(&app, state.inner(), context_script);
         broadcast_to_wrike_webviews(&app, state.inner(), image_viewer_script);
+        broadcast_to_wrike_webviews(&app, state.inner(), trackers_script);
         app.emit("settings-updated", defaults.clone())
             .map_err(|error| format!("Unable to refresh settings: {error}"))?;
         Ok(defaults)
@@ -1873,16 +1891,17 @@ fn open_wrike_at(
         // Native child views sit above the shell, including its HTML dialog.
         content_position.x = -content_size.width;
     }
-    let (spell_check, custom_context_menu, use_native_wrike_image_viewer) =
+    let (spell_check, custom_context_menu, use_native_wrike_image_viewer, block_wrike_trackers) =
         get_cached_settings(app)
             .map(|stored| {
                 (
                     stored.spell_check,
                     stored.custom_context_menu,
                     stored.use_native_wrike_image_viewer,
+                    stored.block_wrike_trackers,
                 )
             })
-            .unwrap_or((true, true, true));
+            .unwrap_or((true, true, true, true));
     let context = Arc::new(CaptureContext::new(tab_id, destination));
     if navigate_existing {
         if let Ok(mut timing) = context.task_open_timing.lock() {
@@ -1918,6 +1937,11 @@ fn open_wrike_at(
             "window.__abwUseNativeWrikeImageViewer = true;"
         } else {
             "window.__abwUseNativeWrikeImageViewer = false;"
+        })
+        .initialization_script(if block_wrike_trackers {
+            "window.__abwBlockWrikeTrackers = true;"
+        } else {
+            "window.__abwBlockWrikeTrackers = false;"
         })
         .initialization_script(apply_spell_check_script(spell_check, false))
         .on_navigation(move |url| {
@@ -2187,16 +2211,21 @@ fn open_wrike_at(
             let label = format!("wrike-popup-{}", Uuid::new_v4());
             let completion_app = popup_app.clone();
             let completion_workspace_label = popup_workspace_label.clone();
-            let (popup_spell_check, popup_custom_menu, popup_native_image_viewer) =
-                get_cached_settings(&popup_app)
-                    .map(|stored| {
-                        (
-                            stored.spell_check,
-                            stored.custom_context_menu,
-                            stored.use_native_wrike_image_viewer,
-                        )
-                    })
-                    .unwrap_or((true, true, true));
+            let (
+                popup_spell_check,
+                popup_custom_menu,
+                popup_native_image_viewer,
+                popup_block_trackers,
+            ) = get_cached_settings(&popup_app)
+                .map(|stored| {
+                    (
+                        stored.spell_check,
+                        stored.custom_context_menu,
+                        stored.use_native_wrike_image_viewer,
+                        stored.block_wrike_trackers,
+                    )
+                })
+                .unwrap_or((true, true, true, true));
             let child_builder = WebviewWindowBuilder::new(
                 &popup_app,
                 label,
@@ -2217,6 +2246,11 @@ fn open_wrike_at(
                 "window.__abwUseNativeWrikeImageViewer = true;"
             } else {
                 "window.__abwUseNativeWrikeImageViewer = false;"
+            })
+            .initialization_script(if popup_block_trackers {
+                "window.__abwBlockWrikeTrackers = true;"
+            } else {
+                "window.__abwBlockWrikeTrackers = false;"
             })
             .initialization_script(apply_spell_check_script(popup_spell_check, true))
             .on_navigation(is_safe_remote_destination)

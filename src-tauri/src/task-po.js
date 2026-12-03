@@ -210,6 +210,7 @@
   const labels = {client:'Client Code', product:'Product Code', po:'PO Number', total:'Total PO value', plan:'Media plan budget (Total cost to client)', start:'Campaign Start Date', end:'Campaign End Date', media:'Media code', channel:'Channel-GRM-GBR-MCM-Digital Ops'};
   const fieldKeys = new Map(Object.entries(labels).map(([key, label]) => [label.toLowerCase(), key]));
   const actionSelector = 'button,[role="button"],[title],[aria-label],[data-test-id],[data-testid]';
+  const closeSelector = '[aria-label*="close" i],[title*="close" i],[data-test-id*="close" i],[data-testid*="close" i]';
   const name = el => ['aria-label','title','data-test-id','data-testid'].map(a => el.getAttribute(a) || '').concat((el.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.textContent || '')).join(' ');
   const panelObserver = new MutationObserver(() => {
     if (cachedPanel?.isConnected) {
@@ -310,7 +311,9 @@
       }
     }
     if (!anchor) {
-      for (const close of [...document.querySelectorAll(actionSelector)].reverse()) {
+      let candidates = [...document.querySelectorAll(closeSelector)].reverse();
+      if (!candidates.length) candidates = [...document.querySelectorAll('[aria-labelledby]')].reverse();
+      for (const close of candidates) {
         if (!/close/i.test(name(close)) || !close.getBoundingClientRect().width) continue;
         for (let header=close.parentElement; header && header !== document.body && header.getBoundingClientRect().height < 160; header=header.parentElement) {
           if (![...header.querySelectorAll(actionSelector)].some(el => /permalink|copy.{0,12}link|share/i.test(name(el)))) continue;
@@ -445,7 +448,7 @@
         rafId = 0;
         sync();
       });
-    }, 120);
+    }, 180);
   }
   function isOverlayOrDialogNode(node) {
     if (!(node instanceof Element)) return false;
