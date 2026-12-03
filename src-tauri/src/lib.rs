@@ -1891,17 +1891,23 @@ fn open_wrike_at(
         // Native child views sit above the shell, including its HTML dialog.
         content_position.x = -content_size.width;
     }
-    let (spell_check, custom_context_menu, use_native_wrike_image_viewer, block_wrike_trackers) =
-        get_cached_settings(app)
-            .map(|stored| {
-                (
-                    stored.spell_check,
-                    stored.custom_context_menu,
-                    stored.use_native_wrike_image_viewer,
-                    stored.block_wrike_trackers,
-                )
-            })
-            .unwrap_or((true, true, true, true));
+    let (
+        spell_check,
+        custom_context_menu,
+        use_native_wrike_image_viewer,
+        block_wrike_trackers,
+        saved_theme,
+    ) = get_cached_settings(app)
+        .map(|stored| {
+            (
+                stored.spell_check,
+                stored.custom_context_menu,
+                stored.use_native_wrike_image_viewer,
+                stored.block_wrike_trackers,
+                stored.theme,
+            )
+        })
+        .unwrap_or_else(|_| (true, true, true, true, "default".to_owned()));
     let context = Arc::new(CaptureContext::new(tab_id, destination));
     if navigate_existing {
         if let Ok(mut timing) = context.task_open_timing.lock() {
@@ -1943,6 +1949,10 @@ fn open_wrike_at(
         } else {
             "window.__abwBlockWrikeTrackers = false;"
         })
+        .initialization_script(format!(
+            "window.__abwSavedTheme = {};",
+            serde_json::to_string(&saved_theme).unwrap_or_else(|_| "\"default\"".to_owned())
+        ))
         .initialization_script(apply_spell_check_script(spell_check, false))
         .on_navigation(move |url| {
             if is_po_handoff(url) {

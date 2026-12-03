@@ -494,7 +494,7 @@ test('automatic PO wait explains the Prisma requirement once, keeps the pending 
   callback();
   assert.match(button.dataset.abwTip, /Keep Prisma.*open in Chrome/);
   window.__abwReceivePoProgress('first', 'needs_prisma');
-  assert.equal(button.textContent, 'Check PO');
+  assert.equal(button.textContent, 'Needs Prisma 🙁');
   assert.match(button.dataset.abwTip, /Keep Prisma.*open in Chrome/);
   window.__abwReceivePoProgress('first', 'checking');
   assert.equal(button.textContent, 'Checking PO…');
@@ -654,6 +654,11 @@ test('injected Wrike performance guards block only configured trackers, add prec
   const poSource = readFileSync(new URL('../src-tauri/src/task-po.js', import.meta.url), 'utf8');
   assert.match(poSource, /const closeSelector =/);
   assert.match(poSource, /querySelectorAll\(closeSelector\)/);
+  assert.match(poSource, /needs_prisma:\s*\['Needs Prisma 🙁'/);
+
+  assert.match(source, /window\.__abwSavedTheme/);
+  assert.match(source, /abw-boot-theme-tint/);
+  assert.match(source, /abwClearBootThemeTint/);
 });
 
 

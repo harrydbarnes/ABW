@@ -168,6 +168,7 @@
     const states = {
       checking: ['Checking PO…', 'CanvasText'],
       connecting: ['Connecting to Prisma…', 'CanvasText'],
+      needs_prisma: ['Needs Prisma 🙁', '#854b16'],
       checked: ['✓ PO Checked', '#176640'],
       review: ['Review PO', '#854b16'],
       signin: ['Sign in to Prisma', '#854b16'],
@@ -198,7 +199,7 @@
   window.__abwReceivePoProgress = (id, status) => {
     if (id !== pendingId) return;
     if (status === 'needs_prisma' || status === 'signin') {
-      setStatus(status === 'signin' ? 'signin' : 'unavailable');
+      setStatus(status === 'signin' ? 'signin' : 'needs_prisma');
       showPrismaTip();
       armPendingTimeout(id, 305000);
     } else if (status === 'checking') {

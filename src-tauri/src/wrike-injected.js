@@ -750,6 +750,7 @@
     abwReportTaskAndInbox(force);
     const detected = abwDetectWrikeThemeFromDom();
     if (!detected) return null;
+    abwClearBootThemeTint?.();
     if (window.__abwLastDetectedWrikeTheme === detected) {
       abwPendingThemeCandidate = null;
       abwPendingThemeHits = 0;
@@ -780,6 +781,43 @@
     abwEmitScheme(`abw-theme://detected?theme=${encodeURIComponent(detected)}`);
     return detected;
   };
+  let abwBootTintTimer = 0;
+  let abwBootTintLoadTimer = 0;
+  const abwClearBootThemeTint = () => {
+    if (abwBootTintTimer) {
+      window.clearTimeout(abwBootTintTimer);
+      abwBootTintTimer = 0;
+    }
+    if (abwBootTintLoadTimer) {
+      window.clearTimeout(abwBootTintLoadTimer);
+      abwBootTintLoadTimer = 0;
+    }
+    document.getElementById("abw-boot-theme-tint")?.remove();
+  };
+  if (abwIsTopFrame && abwIsWrikeHost() && !abwAutoDownload) {
+    const savedThemeId = typeof window.__abwSavedTheme === "string" ? window.__abwSavedTheme : "";
+    const bootTheme = abwWrikeThemeCatalog.find((entry) => entry.id === savedThemeId);
+    if (bootTheme && bootTheme.id !== "default") {
+      const [r, g, b] = bootTheme.rgb;
+      const root = document.head || document.documentElement;
+      if (root && !document.getElementById("abw-boot-theme-tint")) {
+        const tint = document.createElement("style");
+        tint.id = "abw-boot-theme-tint";
+        tint.textContent = `html, body, #root, .wrike-splash, [class*="splash" i], [class*="loader-screen" i] { background-color: rgb(${r}, ${g}, ${b}) !important; }`;
+        root.appendChild(tint);
+        abwBootTintTimer = window.setTimeout(abwClearBootThemeTint, 10000);
+        window.addEventListener(
+          "load",
+          () => {
+            if (!abwBootTintLoadTimer) {
+              abwBootTintLoadTimer = window.setTimeout(abwClearBootThemeTint, 400);
+            }
+          },
+          { once: true }
+        );
+      }
+    }
+  }
   const abwReportTaskAndInbox = (force = false) => {
     if (abwAutoDownload || !abwIsWrikeHost() || (!force && document.hidden)) return;
     if (document.readyState && document.readyState !== "complete") return;
@@ -1950,6 +1988,14 @@
     window.__abwSpellCleanup = () => {
       if (inboxPollTimer) window.clearInterval(inboxPollTimer);
       if (earlyCornerTimer) window.clearTimeout(earlyCornerTimer);
+      if (abwBootTintTimer) {
+        window.clearTimeout(abwBootTintTimer);
+        abwBootTintTimer = 0;
+      }
+      if (abwBootTintLoadTimer) {
+        window.clearTimeout(abwBootTintLoadTimer);
+        abwBootTintLoadTimer = 0;
+      }
       window.clearInterval(openHtmTimer);
       window.clearTimeout(openHtmStopTimer);
       openHtmObserver?.disconnect();
