@@ -46,7 +46,7 @@ const watched = send([{ action: 'watch' }, { action: 'poll', poProgress: true }]
 assert.ifError(watched.error);
 assert.equal(watched.status, 0, watched.stderr?.toString());
 const firstFrameEnd = 4 + watched.stdout.readUInt32LE();
-assert.deepEqual(JSON.parse(watched.stdout.subarray(4, firstFrameEnd)), { watch: true, changed: true });
+assert.deepEqual(JSON.parse(watched.stdout.subarray(4, firstFrameEnd)), { watch: true, rpc: true, changed: true });
 assert.deepEqual(JSON.parse(watched.stdout.subarray(firstFrameEnd + 4)), { jobs: [{ id, booking }], poProgress: true });
 assert.deepEqual(reply({ action: 'progress', id, status: 'needs_prisma' }), { ok: true });
 assert.deepEqual(reply({ action: 'poll' }), { jobs: [{ id, booking }] });
