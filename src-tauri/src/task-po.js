@@ -11,6 +11,7 @@
       border-radius: 6px;
       color: inherit;
       font: 500 12px system-ui;
+      text-decoration: none;
     }
     .abw-open-prisma:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
     .abw-check-po-btn {
@@ -246,20 +247,37 @@
   prismaButton.addEventListener('click', event => event.stopPropagation());
 
   function syncPrismaLink(panel, close) {
-    const links = panel.querySelectorAll('a[href*="go.mediaocean.com"]:not(.abw-open-prisma)');
+    const links = panel.querySelectorAll('a[href^="https://"]:not(.abw-open-prisma)');
     const fieldLink = [...links].find(link => {
-      if (link.origin !== 'https://go.mediaocean.com') return false;
-      for (let row = link.parentElement, depth = 0; row && row !== panel && depth < 6; row = row.parentElement, depth++) {
-        for (const child of row.children) {
-          if (!child.contains(link) && child.textContent.trim() === 'Prisma Link') return true;
+      for (let row = link.parentElement, depth = 0; row && row !== panel && depth < 10; row = row.parentElement, depth++) {
+        if (row.querySelectorAll('a[href^="https://"]').length > 1 || row.getBoundingClientRect().height > 120) break;
+        for (const node of row.querySelectorAll('*')) {
+          if (!node.contains(link) && !link.contains(node) && /^prisma link[\s*:]*$/i.test(node.textContent.trim())) {
+            return true;
+          }
         }
       }
       return false;
     });
     let copyLink;
-    for (let header = close.parentElement; fieldLink && header && header !== panel && header.getBoundingClientRect().height < 160; header = header.parentElement) {
-      copyLink = [...header.querySelectorAll(actionSelector)].find(el => /permalink|copy.{0,12}link|^link$/i.test(name(el).trim()) && el.getBoundingClientRect().width);
-      if (copyLink) break;
+    if (fieldLink) {
+      const closeRect = close.getBoundingClientRect();
+      for (let header = close.parentElement; header && header !== panel && header.getBoundingClientRect().height < 160; header = header.parentElement) {
+        const actions = [...header.querySelectorAll(actionSelector)].filter(
+          el => el !== close && el !== prismaButton && !el.contains(close) && el.getBoundingClientRect().width
+        );
+        copyLink = actions.find(el => /permalink|copy.{0,12}link|get.{0,8}link|share.{0,8}link|\blink\b/i.test(name(el).trim()));
+        if (copyLink) break;
+        const leftRowButtons = actions
+          .filter(el => el.matches('button, [role="button"]'))
+          .map(el => ({ el, rect: el.getBoundingClientRect() }))
+          .filter(({ rect }) => Math.abs(rect.top - closeRect.top) < 20 && rect.right <= closeRect.left + 4 && closeRect.left - rect.right < 140)
+          .sort((a, b) => a.rect.left - b.rect.left);
+        if (leftRowButtons.length) {
+          copyLink = leftRowButtons[0].el;
+          break;
+        }
+      }
     }
     if (!fieldLink || !copyLink) {
       prismaButton.remove();
