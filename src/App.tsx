@@ -67,6 +67,8 @@ import {
   getPreviewCacheStats,
 } from "./features/preview/previewCache";
 import {
+  applyWrikeRegionalHost,
+  extractWrikeRegionalHost,
   filterAndSortDownloads,
   nextTabIndexForCycle,
   normalizedStartupUrls as normalizeStartupUrlsShared,
@@ -101,6 +103,7 @@ const SettingsPanel = lazy(loadSettingsPanel);
 const FilesLibrary = lazy(loadFilesLibrary);
 const WelcomeModal = lazy(loadWelcomeModal);
 const WRIKE_HOME = "https://www.wrike.com/workspace.htm";
+const WRIKE_REGIONAL_HOST_KEY = "abw.wrikeRegionalHost";
 const QuickSwitcher = lazy(() => import("./features/tickets/QuickSwitcher"));
 
 function extractWrikeTicketMetadata(title: string, url: string): { client?: string; details?: string } {
@@ -379,6 +382,34 @@ export function App() {
     (storageWarning ? TOP_BANNER_HEIGHT : 0);
   const topBannerInsetRef = useRef(topBannerInset);
   topBannerInsetRef.current = topBannerInset;
+  const wrikeRegionalHostRef = useRef<string | null>(null);
+  if (wrikeRegionalHostRef.current === null) {
+    try {
+      const savedHost = window.localStorage.getItem(WRIKE_REGIONAL_HOST_KEY)?.trim() ?? "";
+      wrikeRegionalHostRef.current = savedHost
+        ? extractWrikeRegionalHost(`https://${savedHost}`) ?? ""
+        : "";
+    } catch {
+      wrikeRegionalHostRef.current = "";
+    }
+  }
+
+  function rememberWrikeRegionalHost(rawUrl: string) {
+    const regional = extractWrikeRegionalHost(rawUrl);
+    if (!regional || wrikeRegionalHostRef.current === regional) {
+      return;
+    }
+    wrikeRegionalHostRef.current = regional;
+    try {
+      window.localStorage.setItem(WRIKE_REGIONAL_HOST_KEY, regional);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function preferredWrikeUrl(rawUrl: string): string {
+    return applyWrikeRegionalHost(rawUrl, wrikeRegionalHostRef.current);
+  }
 
   useEffect(() => {
     if (privacyErrorTabs.length === 0) {
@@ -837,6 +868,9 @@ export function App() {
         setWrikeTabs((current) => applyWrikeTabUpdate(current, update));
         const cleanTitle = update.title.trim();
         const targetUrl = update.url?.trim() ?? "";
+        if (targetUrl) {
+          rememberWrikeRegionalHost(targetUrl);
+        }
         if (
           targetUrl &&
           targetUrl !== "about:blank" &&
@@ -1118,7 +1152,7 @@ export function App() {
     null;
 
   function normalizedStartupUrls(urls = settingsRef.current.startupTabUrls) {
-    return normalizeStartupUrlsShared(urls);
+    return normalizeStartupUrlsShared(urls).map((url) => preferredWrikeUrl(url));
   }
 
   function isWrikeHomepageUrl(rawUrl: string): boolean {
@@ -1291,7 +1325,11 @@ export function App() {
     ];
     await Promise.all(
       launchOrder.map(async (tab) => {
-        await launchWrike(tab.id, tab.mode === "readOnly" ? READ_ONLY_URL : tab.url ?? WRIKE_HOME, background);
+        await launchWrike(
+          tab.id,
+          tab.mode === "readOnly" ? READ_ONLY_URL : preferredWrikeUrl(tab.url ?? WRIKE_HOME),
+          background,
+        );
         initializedTabIdsRef.current.add(tab.id);
         tabLastActiveAtRef.current.set(tab.id, Date.now());
         if (!background) {
@@ -1344,7 +1382,7 @@ export function App() {
     const seen = new Set<string>();
     const nextTabs = session.tabs
       .map((tab, index) => {
-        const url = normalizeUrlInput(tab.url ?? "") ?? WRIKE_HOME;
+        const url = preferredWrikeUrl(normalizeUrlInput(tab.url ?? "") ?? WRIKE_HOME);
         const fallbackId = index === 0 ? "home" : `restored-${Date.now().toString(36)}-${index}`;
         const candidateId = /^[a-zA-Z0-9-]+$/.test(tab.id) ? tab.id : fallbackId;
         const id = seen.has(candidateId) ? fallbackId : candidateId;
@@ -1458,7 +1496,7 @@ export function App() {
           tab?.mode === "readOnly"
             ? READ_ONLY_URL
             : needsInit
-              ? tab?.url ?? WRIKE_HOME
+              ? preferredWrikeUrl(tab?.url ?? WRIKE_HOME)
               : undefined;
         if (needsInit && tab?.mode === "standard") {
           setWrikeTabs((current) =>
@@ -1825,7 +1863,7 @@ export function App() {
       tab?.mode === "readOnly"
         ? READ_ONLY_URL
         : needsInit
-          ? tab?.url ?? WRIKE_HOME
+          ? preferredWrikeUrl(tab?.url ?? WRIKE_HOME)
           : undefined;
     if (needsInit && tab?.mode === "standard") {
       setWrikeTabs((current) =>
@@ -1858,7 +1896,7 @@ export function App() {
       topBannerInsetRef.current,
       wrikeSplitRatioRef.current,
     ).catch(() => undefined);
-    await navigateWrikeTab(WRIKE_HOME, tabId);
+    await navigateWrikeTab(preferredWrikeUrl(WRIKE_HOME), tabId);
     initializedTabIdsRef.current.add(tabId);
     visibleWrikeTabIdsRef.current.add(tabId);
     tabLastActiveAtRef.current.set(tabId, Date.now());

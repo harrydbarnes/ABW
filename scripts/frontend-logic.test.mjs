@@ -16,6 +16,8 @@ import {
 } from "../src/features/preview/previewUtils.ts";
 import {
   WRIKE_HOME,
+  applyWrikeRegionalHost,
+  extractWrikeRegionalHost,
   filterAndSortDownloads,
   hasRestorableSession,
   nextTabIndexForCycle,
@@ -408,4 +410,24 @@ test("updateSpreadsheetPreview recalculates byte estimates and enforces the 24 M
 
   assert.equal(cache.spreadsheetCacheSize(), 1);
   assert.ok(cache.getStats().spreadsheetBytes <= 24 * 1024 * 1024);
+});
+
+test("extractWrikeRegionalHost and applyWrikeRegionalHost remember and apply regional Wrike hosts", () => {
+  assert.equal(extractWrikeRegionalHost("https://app-eu.wrike.com/workspace.htm#id=123"), "app-eu.wrike.com");
+  assert.equal(extractWrikeRegionalHost("https://APP-US2.wrike.com/workspace.htm"), "app-us2.wrike.com");
+  assert.equal(extractWrikeRegionalHost("https://www.wrike.com/workspace.htm"), null);
+  assert.equal(extractWrikeRegionalHost("https://example.com/workspace.htm"), null);
+
+  assert.equal(
+    applyWrikeRegionalHost("https://www.wrike.com/workspace.htm?foo=1#bar", "app-eu.wrike.com"),
+    "https://app-eu.wrike.com/workspace.htm?foo=1#bar",
+  );
+  assert.equal(
+    applyWrikeRegionalHost("https://app-us.wrike.com/workspace.htm", "app-eu.wrike.com"),
+    "https://app-us.wrike.com/workspace.htm",
+  );
+  assert.equal(
+    applyWrikeRegionalHost("https://www.wrike.com/workspace.htm", null),
+    "https://www.wrike.com/workspace.htm",
+  );
 });

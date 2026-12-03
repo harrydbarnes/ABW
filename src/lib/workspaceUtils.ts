@@ -2,6 +2,39 @@ import type { DownloadRecord, FileFilter, WrikeSession } from "../types";
 
 export const WRIKE_HOME = "https://www.wrike.com/workspace.htm";
 
+const WRIKE_REGIONAL_HOST_PATTERN = /^app(?:-[a-z0-9-]+)?\.wrike\.com$/i;
+
+export function extractWrikeRegionalHost(rawUrl: string): string | null {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol === "https:" && WRIKE_REGIONAL_HOST_PATTERN.test(url.hostname)) {
+      return url.hostname.toLowerCase();
+    }
+  } catch {
+    // Ignore invalid URLs
+  }
+  return null;
+}
+
+export function applyWrikeRegionalHost(
+  rawUrl: string,
+  regionalHost: string | null | undefined,
+): string {
+  if (!regionalHost || !WRIKE_REGIONAL_HOST_PATTERN.test(regionalHost)) {
+    return rawUrl;
+  }
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol === "https:" && url.hostname.toLowerCase() === "www.wrike.com") {
+      url.hostname = regionalHost.toLowerCase();
+      return url.href;
+    }
+  } catch {
+    // Keep original URL on parse failure
+  }
+  return rawUrl;
+}
+
 export function normalizeUrlInput(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) {
