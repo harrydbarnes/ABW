@@ -2,6 +2,17 @@
   if (window !== window.top || !/(^|\.)wrike\.com$/.test(location.hostname) || window.__abwPoObserver) return;
   const style = document.createElement('style');
   style.textContent = `
+    .abw-open-prisma {
+      display: inline-flex;
+      align-items: center;
+      white-space: nowrap;
+      margin-inline-end: 6px;
+      padding: 3px 7px;
+      border-radius: 6px;
+      color: inherit;
+      font: 500 12px system-ui;
+    }
+    .abw-open-prisma:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
     .abw-check-po-btn {
       position: fixed;
       z-index: 1000;
@@ -218,7 +229,7 @@
     cachedPanel = nextPanel;
     lastHref = nextPanel ? location.href : '';
     if (!nextPanel) return;
-    panelObserver.observe(nextPanel, { childList: true, subtree: true, characterData: true });
+    panelObserver.observe(nextPanel, { childList: true, subtree: true, characterData: true, attributeFilter: ['href'] });
     nextPanel.addEventListener('input', onPanelFieldChange, true);
     nextPanel.addEventListener('change', onPanelFieldChange, true);
     panelCleanup = () => {
@@ -227,10 +238,42 @@
       nextPanel.removeEventListener('change', onPanelFieldChange, true);
     };
   }
+  const prismaButton = document.createElement('a');
+  prismaButton.className = 'abw-open-prisma';
+  prismaButton.textContent = 'Open in Prisma';
+  prismaButton.target = '_blank';
+  prismaButton.rel = 'noopener noreferrer';
+  prismaButton.addEventListener('click', event => event.stopPropagation());
+
+  function syncPrismaLink(panel, close) {
+    const links = panel.querySelectorAll('a[href*="go.mediaocean.com"]:not(.abw-open-prisma)');
+    const fieldLink = [...links].find(link => {
+      if (link.origin !== 'https://go.mediaocean.com') return false;
+      for (let row = link.parentElement, depth = 0; row && row !== panel && depth < 6; row = row.parentElement, depth++) {
+        for (const child of row.children) {
+          if (!child.contains(link) && child.textContent.trim() === 'Prisma Link') return true;
+        }
+      }
+      return false;
+    });
+    let copyLink;
+    for (let header = close.parentElement; fieldLink && header && header !== panel && header.getBoundingClientRect().height < 160; header = header.parentElement) {
+      copyLink = [...header.querySelectorAll(actionSelector)].find(el => /permalink|copy.{0,12}link|^link$/i.test(name(el).trim()) && el.getBoundingClientRect().width);
+      if (copyLink) break;
+    }
+    if (!fieldLink || !copyLink) {
+      prismaButton.remove();
+      return;
+    }
+    if (prismaButton.href !== fieldLink.href) prismaButton.href = fieldLink.href;
+    if (prismaButton.nextElementSibling !== copyLink) copyLink.before(prismaButton);
+  }
+
   function sync() {
     if (document.hidden) return;
     if (document.querySelector('wrike-proofing-app, proofing-viewer, #abw-preview-loading-overlay')) {
       button.style.display = 'none';
+      prismaButton.remove();
       return;
     }
     button.style.display = '';
@@ -262,8 +305,9 @@
       }
       bindCachedPanel(anchor, panel);
     }
-    if (!anchor) {bindCachedPanel(null, null); button.remove(); syncTaskTitle(null); lastBooking = ''; clearPending(true); pendingManualCheck = undefined; expandedMoreFor = ''; lastPanelEl = null; lastPanelFingerprint = ''; lastValues = null; return;}
+    if (!anchor) {bindCachedPanel(null, null); button.remove(); prismaButton.remove(); syncTaskTitle(null); lastBooking = ''; clearPending(true); pendingManualCheck = undefined; expandedMoreFor = ''; lastPanelEl = null; lastPanelFingerprint = ''; lastValues = null; return;}
     syncTaskTitle(panel);
+    syncPrismaLink(panel, anchor);
     const r = anchor.getBoundingClientRect();
     button.style.zIndex = '2147483645';
     button.style.top = (r.bottom + 8) + 'px';

@@ -1,6 +1,7 @@
 !define MUI_WELCOMEPAGE_TEXT "Setup will install A Better Wrike for your Windows account.$\r$\n$\r$\nABW stores preferences and downloaded files locally and connects to Wrike using your existing account."
 !define ABW_RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define ABW_PREF_KEY "Software\net.insidemedia.abw"
+!define ABW_INSTALLER_ASSETS "${__FILEDIR__}"
 !define MUI_CUSTOMFUNCTION_GUIINIT AbwCaptureStartup
 
 Function AbwCaptureStartup
@@ -27,6 +28,14 @@ FunctionEnd
   abw_preinstall_capture:
     Call AbwCaptureStartup
   abw_preinstall_done:
+    IfFileExists "$INSTDIR\abw.exe" 0 abw_preinstall_host_done
+    InitPluginsDir
+    SetOutPath "$PLUGINSDIR"
+    File /oname=stop-native-po-host.ps1 "${ABW_INSTALLER_ASSETS}\stop-native-po-host.ps1"
+    nsExec::ExecToLog /TIMEOUT=12000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "$PLUGINSDIR\stop-native-po-host.ps1" -InstallDirectory "$INSTDIR"'
+    Pop $R0
+    SetOutPath "$INSTDIR"
+  abw_preinstall_host_done:
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
