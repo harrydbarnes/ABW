@@ -705,7 +705,7 @@
       const wasUnset = typeof window.__abwLastActiveTaskTitle === "undefined";
       window.__abwLastActiveTaskTitle = activeTaskTitle;
       if (!wasUnset || activeTaskTitle) {
-        abwEmitScheme(`abw-task://active?title=${encodeURIComponent(activeTaskTitle)}`);
+        abwEmitScheme(`abw-task://active?title=${encodeURIComponent(activeTaskTitle)}&page=${encodeURIComponent(window.location.href)}`);
       }
     }
     const hasUnread = abwDetectWrikeInboxUnread();
@@ -1594,7 +1594,13 @@
       return;
     }
     const key = event.key.toLowerCase();
-    if (key === "t" && !event.shiftKey) {
+    if (key === "t" && event.shiftKey) {
+      event.preventDefault();
+      if (!event.repeat) abwSendShortcut("reopen-tab");
+    } else if (key === "k" && !event.shiftKey && !findEditable(event.target)) {
+      event.preventDefault();
+      if (!event.repeat) abwSendShortcut("quick-switch");
+    } else if (key === "t" && !event.shiftKey) {
       event.preventDefault();
       abwSendShortcut("new-tab");
     } else if (key === "w" && !event.shiftKey) {

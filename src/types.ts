@@ -55,6 +55,7 @@ export interface Settings {
   enableFinanceTab: boolean;
   hasSeenWelcome: boolean;
   suspendInactiveTabsMinutes: number;
+  suspendSelectedTabOnLocalScreens: boolean;
   theme: AppThemeId;
   customDictionary: string[];
   startupTabUrls: string[];

@@ -68,6 +68,7 @@ export const DEFAULT_SETTINGS: Settings = {
   enableFinanceTab: false,
   hasSeenWelcome: false,
   suspendInactiveTabsMinutes: 30,
+  suspendSelectedTabOnLocalScreens: false,
   theme: "default",
   customDictionary: [],
   startupTabUrls: ["https://www.wrike.com/workspace.htm"],

@@ -16,12 +16,14 @@ export default memo(function PreviewPanel({
   onRevealDownload,
   onDeleteDownload,
   onClosePreview,
+  onPreviewBesideTask,
 }: {
   record: DownloadRecord | null;
   onOpenSourceTask?: (record: DownloadRecord) => void;
   onRevealDownload?: (id: string) => void;
   onDeleteDownload?: (record: DownloadRecord) => void;
   onClosePreview?: () => void;
+  onPreviewBesideTask?: (record: DownloadRecord) => void;
 }) {
   function handleOpenTask(target: DownloadRecord) {
     if (onOpenSourceTask) {
@@ -62,6 +64,11 @@ export default memo(function PreviewPanel({
           <button className="secondary" onClick={() => handleOpenTask(record)}>
             Open task
           </button>
+          {record.sourceUrl && onPreviewBesideTask && (
+            <button className="secondary" onClick={() => onPreviewBesideTask(record)}>
+              Preview beside task
+            </button>
+          )}
           {onRevealDownload ? (
             <button
               className="secondary"

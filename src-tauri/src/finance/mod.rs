@@ -644,8 +644,10 @@ fn compute_notify_badge_count(
 }
 
 /// Computes newly-arrived alert messages for notification-enabled favourites and updates `notified_keys`.
-pub fn collect_new_alerts(state: &mut FinanceState) -> Vec<(String, String)> {
-    let snapshot = build_snapshot(state);
+pub fn collect_new_alerts(
+    state: &mut FinanceState,
+    snapshot: &FinanceSnapshot,
+) -> Vec<(String, String)> {
     let notify_favs: Vec<FinanceFavouriteFilter> = state
         .favourites
         .iter()
@@ -870,12 +872,13 @@ mod tests {
         state
             .tickets
             .push(sample_ticket("137033", "O-D2P0GCL", vec![]));
-        let alerts = collect_new_alerts(&mut state);
+        let snapshot = build_snapshot(&state);
+        let alerts = collect_new_alerts(&mut state, &snapshot);
         assert_eq!(alerts.len(), 1);
         assert!(alerts[0].0.contains("137033"));
 
         // Second pass should not duplicate already-notified alerts
-        let alerts_again = collect_new_alerts(&mut state);
+        let alerts_again = collect_new_alerts(&mut state, &snapshot);
         assert!(alerts_again.is_empty());
     }
 }

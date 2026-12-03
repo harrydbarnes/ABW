@@ -18,7 +18,7 @@ const desktopRuntime = "__TAURI_INTERNALS__" in window;
 const welcomeSeenKey = "abw.welcomeSeen";
 
 export type WrikeTabAction = "back" | "forward" | "reload";
-export type WrikePane = "full" | "left" | "right";
+export type WrikePane = "full" | "left" | "right" | "previewLeft";
 export type WrikeTabLayout = {
   tabId: string;
   pane: WrikePane;
@@ -36,6 +36,8 @@ export type WrikeTabUpdate = {
 export type WrikeShortcutAction =
   | "new-tab"
   | "close-tab"
+  | "reopen-tab"
+  | "quick-switch"
   | "next-tab"
   | "prev-tab"
   | "select-tab"
@@ -70,6 +72,7 @@ export interface WrikePageTiming {
   cached: number;
   transferred: number;
   unknown: number;
+  lastTaskTitleMs?: number | null;
 }
 
 export function readWrikePageTiming(tabId: string): Promise<WrikePageTiming> {
@@ -315,13 +318,14 @@ export async function installAppUpdate(
 }
 
 export async function openSourceTask(record: DownloadRecord, tabId?: string): Promise<void> {
-  if (!record.sourceUrl) {
-    return;
-  }
+  if (record.sourceUrl) await navigateWrikeTab(record.sourceUrl, tabId);
+}
+
+export async function navigateWrikeTab(url: string, tabId?: string): Promise<void> {
   if (desktopRuntime) {
-    await invokeDesktop("open_source_task", { url: record.sourceUrl, tabId: tabId ?? null });
+    await invokeDesktop("open_source_task", { url, tabId: tabId ?? null });
   } else {
-    window.open(record.sourceUrl, "_blank", "noopener,noreferrer");
+    window.open(url, "_blank", "noopener,noreferrer");
   }
 }
 

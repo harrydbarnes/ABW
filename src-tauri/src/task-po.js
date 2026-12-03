@@ -39,6 +39,21 @@
       border-radius: 50%;
       animation: abw-po-check-spin .8s linear infinite;
     }
+    .abw-check-po-btn[data-abw-tip]::after {
+      content: attr(data-abw-tip);
+      position: absolute;
+      z-index: 1;
+      top: calc(100% + 8px);
+      right: 0;
+      width: min(220px, 70vw);
+      padding: 8px 10px;
+      border: 1px solid #aab4c5;
+      border-radius: 6px;
+      background: Canvas;
+      color: CanvasText;
+      text-align: left;
+      pointer-events: none;
+    }
     @keyframes abw-po-check-spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) {
       .abw-check-po-btn { transition: none; }
@@ -100,21 +115,54 @@
   }
   const requiredKeys = ['client', 'po', 'start', 'end', 'total', 'plan'];
   const handoff = 'https://go.mediaocean.com/robots.txt#abw-check-po?';
-  function clearPending() {
+  const prismaTip = 'Keep Prisma’s Campaign Management page open in Chrome for automatic PO checks.';
+  let tipShown = false;
+  let tipTimer = 0;
+  let waitingTipTimer = 0;
+  function clearPrismaTip() {
+    clearTimeout(waitingTipTimer);
+    clearTimeout(tipTimer);
+    delete button.dataset.abwTip;
+    button.removeAttribute('aria-description');
+    button.removeAttribute('title');
+  }
+  function showPrismaTip() {
+    clearTimeout(waitingTipTimer);
+    button.title = prismaTip;
+    button.setAttribute('aria-description', prismaTip);
+    if (tipShown) return;
+    tipShown = true;
+    try {
+      if (localStorage.getItem('abw-po-prisma-tip-seen')) return;
+      localStorage.setItem('abw-po-prisma-tip-seen', '1');
+    } catch {}
+    button.dataset.abwTip = prismaTip;
+    tipTimer = setTimeout(() => { delete button.dataset.abwTip; }, 8000);
+  }
+  function explainSlowConnection(id) {
+    waitingTipTimer = setTimeout(() => {
+      if (pendingId === id) showPrismaTip();
+    }, 1200);
+  }
+  function clearPending(cancel = false) {
     clearTimeout(pendingTimer);
     pendingTimer = 0;
+    const id = pendingId;
     pendingId = undefined;
+    clearPrismaTip();
+    if (cancel && id) location.assign(handoff + new URLSearchParams({ automaticCancel: id }));
   }
   function setStatus(status) {
     const states = {
       checking: ['Checking PO…', 'CanvasText'],
+      connecting: ['Connecting to Prisma…', 'CanvasText'],
       checked: ['✓ PO Checked', '#176640'],
       review: ['Review PO', '#854b16'],
       signin: ['Sign in to Prisma', '#854b16'],
       unavailable: ['Check PO', 'CanvasText'],
     };
     const [label, color] = states[status] || states.unavailable;
-    if (status === 'checking') button.setAttribute('aria-busy', 'true');
+    if (status === 'checking' || status === 'connecting') button.setAttribute('aria-busy', 'true');
     else button.removeAttribute('aria-busy');
     if (button.textContent !== label) button.textContent = label;
     button.style.color = color;
@@ -124,6 +172,27 @@
     clearPending();
     nextCheck = Date.now() + (status === 'checked' || status === 'review' ? 300000 : 60000);
     setStatus(status);
+  };
+  function armPendingTimeout(id, milliseconds) {
+    clearTimeout(pendingTimer);
+    pendingTimer = setTimeout(() => {
+      if (pendingId !== id) return;
+      clearPending(true);
+      nextCheck = Date.now() + 60000;
+      setStatus('unavailable');
+    }, milliseconds);
+  }
+  window.__abwReceivePoProgress = (id, status) => {
+    if (id !== pendingId) return;
+    if (status === 'needs_prisma' || status === 'signin') {
+      setStatus(status === 'signin' ? 'signin' : 'unavailable');
+      showPrismaTip();
+      armPendingTimeout(id, 305000);
+    } else if (status === 'checking') {
+      clearPrismaTip();
+      setStatus('checking');
+      armPendingTimeout(id, 26000);
+    }
   };
   const labels = {client:'Client Code', product:'Product Code', po:'PO Number', total:'Total PO value', plan:'Media plan budget (Total cost to client)', start:'Campaign Start Date', end:'Campaign End Date', media:'Media code', channel:'Channel-GRM-GBR-MCM-Digital Ops'};
   const fieldKeys = new Map(Object.entries(labels).map(([key, label]) => [label.toLowerCase(), key]));
@@ -192,7 +261,7 @@
       }
       bindCachedPanel(anchor, panel);
     }
-    if (!anchor) {bindCachedPanel(null, null); button.remove(); syncTaskTitle(null); lastBooking = ''; clearPending(); pendingManualCheck = undefined; expandedMoreFor = ''; lastPanelEl = null; lastPanelFingerprint = ''; lastValues = null; return;}
+    if (!anchor) {bindCachedPanel(null, null); button.remove(); syncTaskTitle(null); lastBooking = ''; clearPending(true); pendingManualCheck = undefined; expandedMoreFor = ''; lastPanelEl = null; lastPanelFingerprint = ''; lastValues = null; return;}
     syncTaskTitle(panel);
     const r = anchor.getBoundingClientRect();
     button.style.zIndex = '2147483645';
@@ -265,7 +334,7 @@
     const booking = location.href + ' ' + values.toString();
     if (booking !== lastBooking) {
       lastBooking = booking;
-      clearPending();
+      clearPending(true);
       nextCheck = Date.now() + 750;
       setStatus('unavailable');
       setTimeout(schedule, 750);
@@ -277,14 +346,10 @@
     }
     const id = crypto.randomUUID();
     pendingId = id;
-    pendingTimer = setTimeout(() => {
-      if (pendingId !== id) return;
-      clearPending();
-      nextCheck = Date.now() + 60000;
-      setStatus('unavailable');
-    }, 25000);
+    armPendingTimeout(id, 26000);
     values.set('automatic', id);
-    setStatus('checking');
+    setStatus('connecting');
+    explainSlowConnection(id);
     location.assign(handoff + values);
   }
   button.onclick = event => {
@@ -292,7 +357,7 @@
     event.stopPropagation();
     if (!panel || pendingManualCheck) return;
     if (pendingId) {
-      clearPending();
+      clearPending(true);
       setStatus('unavailable');
     }
     const values = bookingValues();

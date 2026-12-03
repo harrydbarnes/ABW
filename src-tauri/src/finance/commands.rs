@@ -193,7 +193,7 @@ pub async fn finance_sync_mx(app: AppHandle) -> Result<FinanceSnapshot, String> 
             Err("MX Media Explorer is not running.".to_owned())
         };
 
-        let (state, alerts) = store::update(&dir, |s| {
+        let (_, result) = store::update(&dir, |s| {
             s.sync_status.mx_running = mx_running;
             s.sync_status.mx_environment = env.clone();
             s.sync_status.prisma_paired = po_bridge::is_paired();
@@ -226,10 +226,11 @@ pub async fn finance_sync_mx(app: AppHandle) -> Result<FinanceSnapshot, String> 
                     }
                 }
             }
-            let alerts = collect_new_alerts(s);
-            Ok(alerts)
+            let snapshot = build_snapshot(s);
+            let alerts = collect_new_alerts(s, &snapshot);
+            Ok((snapshot, alerts))
         })?;
-        Ok::<_, String>((build_snapshot(&state), alerts))
+        Ok::<_, String>(result)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -254,15 +255,16 @@ pub async fn finance_import_mqs_text(
             return Err("No MQS ticket rows found in pasted text.".to_owned());
         }
         mx_bridge::enrich_tickets_from_medx(&mut tickets);
-        let (state, alerts) = store::update(&dir, |s| {
+        let (_, result) = store::update(&dir, |s| {
             merge_tickets(&mut s.tickets, tickets, false);
             s.sync_status.mx_last_sync_at = Some(now.clone());
             s.sync_status.mx_last_source = Some(src);
             s.sync_status.last_error = None;
-            let alerts = collect_new_alerts(s);
-            Ok(alerts)
+            let snapshot = build_snapshot(s);
+            let alerts = collect_new_alerts(s, &snapshot);
+            Ok((snapshot, alerts))
         })?;
-        Ok::<_, String>((build_snapshot(&state), alerts))
+        Ok::<_, String>(result)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -303,15 +305,16 @@ pub async fn finance_import_mqs_file(
         if tickets.is_empty() {
             return Err("No MQS ticket rows were recognized in that file.".to_owned());
         }
-        let (state, alerts) = store::update(&dir, |s| {
+        let (_, result) = store::update(&dir, |s| {
             merge_tickets(&mut s.tickets, tickets, false);
             s.sync_status.mx_last_sync_at = Some(now.clone());
             s.sync_status.mx_last_source = Some(MqsSource::EmailDigest);
             s.sync_status.last_error = None;
-            let alerts = collect_new_alerts(s);
-            Ok(alerts)
+            let snapshot = build_snapshot(s);
+            let alerts = collect_new_alerts(s, &snapshot);
+            Ok((snapshot, alerts))
         })?;
-        Ok::<_, String>((build_snapshot(&state), alerts))
+        Ok::<_, String>(result)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -335,7 +338,7 @@ pub async fn finance_pick_digest_folder(app: AppHandle) -> Result<FinanceSnapsho
     let (snapshot, alerts) = tauri::async_runtime::spawn_blocking(move || {
         let now = persistence::now_rfc3339();
         let tickets = mx_bridge::scan_digest_folder(&folder_path, &now).unwrap_or_default();
-        let (state, alerts) = store::update(&dir, |s| {
+        let (_, result) = store::update(&dir, |s| {
             s.digest_folder = Some(folder_str.clone());
             s.sync_status.digest_folder = Some(folder_str);
             if !tickets.is_empty() {
@@ -343,10 +346,11 @@ pub async fn finance_pick_digest_folder(app: AppHandle) -> Result<FinanceSnapsho
                 s.sync_status.mx_last_sync_at = Some(now.clone());
                 s.sync_status.mx_last_source = Some(MqsSource::EmailDigest);
             }
-            let alerts = collect_new_alerts(s);
-            Ok(alerts)
+            let snapshot = build_snapshot(s);
+            let alerts = collect_new_alerts(s, &snapshot);
+            Ok((snapshot, alerts))
         })?;
-        Ok::<_, String>((build_snapshot(&state), alerts))
+        Ok::<_, String>(result)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -366,7 +370,7 @@ pub async fn finance_sync_prisma(app: AppHandle) -> Result<FinanceSnapshot, Stri
             json!({ "includeAccepted": true }),
             70,
         );
-        let (state, alerts) = store::update(&dir, |s| {
+        let (_, result) = store::update(&dir, |s| {
             s.sync_status.prisma_paired = po_bridge::is_paired();
             match response {
                 Ok(val) => {
@@ -386,10 +390,11 @@ pub async fn finance_sync_prisma(app: AppHandle) -> Result<FinanceSnapshot, Stri
                     s.sync_status.last_error = Some(err);
                 }
             }
-            let alerts = collect_new_alerts(s);
-            Ok(alerts)
+            let snapshot = build_snapshot(s);
+            let alerts = collect_new_alerts(s, &snapshot);
+            Ok((snapshot, alerts))
         })?;
-        Ok::<_, String>((build_snapshot(&state), alerts))
+        Ok::<_, String>(result)
     })
     .await
     .map_err(|e| e.to_string())??;

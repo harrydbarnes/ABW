@@ -7,10 +7,16 @@ Function AbwCaptureStartup
   ReadRegStr $R0 HKCU "${ABW_RUN_KEY}" "ABW Preview"
   StrCmp $R0 "" abw_capture_disabled
     WriteRegDWORD HKCU "${ABW_PREF_KEY}" "StartupEnabled" 1
+    StrCpy $R1 $R0 12 -12
+    StrCpy $R2 0
+    StrCmp $R1 " --minimized" 0 +2
+      StrCpy $R2 1
+    WriteRegDWORD HKCU "${ABW_PREF_KEY}" "StartupMinimized" $R2
     Return
   abw_capture_disabled:
   IfFileExists "$INSTDIR\abw.exe" 0 abw_capture_done
     WriteRegDWORD HKCU "${ABW_PREF_KEY}" "StartupEnabled" 0
+    WriteRegDWORD HKCU "${ABW_PREF_KEY}" "StartupMinimized" 0
   abw_capture_done:
 FunctionEnd
 
@@ -40,6 +46,13 @@ FunctionEnd
     DeleteRegValue HKCU "${ABW_RUN_KEY}" "ABW Preview"
     Goto abw_startup_done
   abw_startup_enable:
+    ClearErrors
+    ReadRegDWORD $R1 HKCU "${ABW_PREF_KEY}" "StartupMinimized"
+    IfErrors abw_startup_visible
+    StrCmp $R1 1 0 abw_startup_visible
+    WriteRegStr HKCU "${ABW_RUN_KEY}" "ABW Preview" '"$INSTDIR\abw.exe" --minimized'
+    Goto abw_startup_done
+  abw_startup_visible:
     WriteRegStr HKCU "${ABW_RUN_KEY}" "ABW Preview" '"$INSTDIR\abw.exe"'
   abw_startup_done:
 !macroend

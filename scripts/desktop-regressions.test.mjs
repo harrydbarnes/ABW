@@ -182,6 +182,7 @@ test('injected keyboard shortcut handler emits expected abw-shortcut URLs', () =
   const navigated = [];
   const handle = new Function(
     'window',
+    'findEditable',
     `${source.slice(shortcutStart, shortcutEnd)}; return abwHandleKeyboardShortcuts;`,
   )({
     location: {
@@ -189,7 +190,7 @@ test('injected keyboard shortcut handler emits expected abw-shortcut URLs', () =
         navigated.push(value);
       },
     },
-  });
+  }, target => target?.editable);
 
   const makeEvent = (overrides) => ({
     isComposing: false,
@@ -217,11 +218,18 @@ test('injected keyboard shortcut handler emits expected abw-shortcut URLs', () =
   const nonCtrl = makeEvent({ key: 't', ctrlKey: false });
   handle(nonCtrl);
   assert.equal(nonCtrl.preventDefaultCalled, false);
+  handle(makeEvent({ key: 'T', shiftKey: true }));
+  handle(makeEvent({ key: 'k' }));
+  const editorShortcut = makeEvent({ key: 'k', target: { editable: true } });
+  handle(editorShortcut);
+  assert.equal(editorShortcut.preventDefaultCalled, false);
 
   assert.deepEqual(navigated, [
     'abw-shortcut://trigger?action=new-tab',
     'abw-shortcut://trigger?action=prev-tab',
     'abw-shortcut://trigger?action=select-tab&index=3',
+    'abw-shortcut://trigger?action=reopen-tab',
+    'abw-shortcut://trigger?action=quick-switch',
   ]);
 });
 
@@ -230,6 +238,54 @@ test('installer hooks guard startup prompt during passive/update installs and cl
   assert.match(hooks, /StrCmp \$UpdateMode 1 abw_startup_apply/);
   assert.match(hooks, /StrCmp \$PassiveMode 1 abw_startup_apply/);
   assert.match(hooks, /DeleteRegKey HKCU "\$\{ABW_PREF_KEY\}"/);
+});
+
+test('nested Inbox scans still send unread, clear, and unread when the badge moves to another sidebar', () => {
+  const detector = source.slice(source.indexOf('const abwDetectWrikeInboxUnread ='), source.indexOf('const abwDetectActiveTaskTitle ='));
+  const reporter = source.slice(source.indexOf('const abwReportTaskAndInbox ='), source.indexOf('const abwScheduleTaskAndInbox ='));
+  const rect = { width: 100, height: 24, left: 0 };
+  const makeRow = () => {
+    const row = { textContent: 'Inbox', getBoundingClientRect: () => rect };
+    const label = { textContent: 'Inbox', parentElement: { parentElement: row, getBoundingClientRect: () => rect } };
+    return { row, label };
+  };
+  const first = makeRow();
+  const second = makeRow();
+  let walks = 0;
+  const inner = { label: first.label, getBoundingClientRect: () => rect };
+  const roots = [
+    { ...inner, contains: (node) => node === inner },
+    inner,
+    { label: second.label, getBoundingClientRect: () => rect },
+  ];
+  const document = {
+    body: {}, readyState: 'complete', title: 'Wrike',
+    querySelectorAll: () => roots,
+    createTreeWalker: (root) => {
+      walks++;
+      let visited = false;
+      return { currentNode: root.label, nextNode: () => visited ? false : (visited = true) };
+    },
+  };
+  const sent = [];
+  const check = new Function('document', 'window', 'abwEmitScheme', `
+    const abwAutoDownload = false, abwIsWrikeHost = () => true, abwDetectActiveTaskTitle = () => "";
+    const NodeFilter = { SHOW_TEXT: 4 };
+    let abwLastTaskInboxAt = 0;
+    ${detector}
+    ${reporter}
+    return abwReportTaskAndInbox;
+  `)(document, { __abwNotificationBridgeInstalled: true }, event => sent.push(event));
+  check(true);
+  assert.equal(walks, 2);
+  first.row.textContent = 'Inbox 7';
+  check(true);
+  check(true);
+  first.row.textContent = 'Inbox 0';
+  check(true);
+  second.row.textContent = 'Inbox 2';
+  check(true);
+  assert.deepEqual(sent, [true, false, true].map(value => `abw-inbox://unread?hasUnread=${value}`));
 });
 
 test('injected script exposes instant spellcheck toggle and gates open.htm observer', () => {
@@ -378,7 +434,7 @@ test('PO anchor visibility is checked once per frame and a hidden anchor trigger
   assert.equal(syncs, 1);
 });
 
-test('PO button is busy only while an automatic lookup is in progress', () => {
+test('PO button shows busy while connecting and checking and clears it while waiting for Prisma', () => {
   const poSource = readFileSync(new URL('../src-tauri/src/task-po.js', import.meta.url), 'utf8');
   const start = poSource.indexOf('  function setStatus(status)');
   const end = poSource.indexOf('  window.__abwReceivePoStatus', start);
@@ -395,6 +451,9 @@ test('PO button is busy only while an automatic lookup is in progress', () => {
     ['checked', '✓ PO Checked'], ['review', 'Review PO'],
     ['signin', 'Sign in to Prisma'], ['unavailable', 'Check PO'],
   ]) {
+    setStatus('connecting');
+    assert.equal(button.textContent, 'Connecting to Prisma…');
+    assert.equal(attributes.get('aria-busy'), 'true');
     setStatus('checking');
     assert.equal(button.textContent, 'Checking PO…');
     assert.equal(attributes.get('aria-busy'), 'true');
@@ -402,8 +461,42 @@ test('PO button is busy only while an automatic lookup is in progress', () => {
     assert.equal(button.textContent, label);
     assert.equal(attributes.has('aria-busy'), false);
   }
-  assert.match(poSource, /function clearPending\(\)/);
+  assert.match(poSource, /function clearPending\(cancel = false\)/);
   assert.match(poSource, /pendingTimer = setTimeout/);
+});
+
+test('automatic PO wait explains the Prisma requirement once, keeps the pending ID and resumes', () => {
+  const code = readFileSync(new URL('../src-tauri/src/task-po.js', import.meta.url), 'utf8');
+  const start = code.indexOf('  const handoff =');
+  const end = code.indexOf('  const labels =', start);
+  const storage = new Map();
+  const window = {};
+  const button = { style: {}, dataset: {}, setAttribute() {}, removeAttribute() {} };
+  let callback;
+  const explainSlowConnection = new Function('window', 'button', 'localStorage', 'clearTimeout', 'setTimeout', `
+    let pendingId = 'first', pendingTimer, nextCheck;
+    ${code.slice(start, end)}
+    return explainSlowConnection;
+  `)(window, button, { getItem: (k) => storage.get(k), setItem: (k,v) => storage.set(k,v) }, () => {}, (fn) => {
+    callback = fn;
+    return 1;
+  });
+  explainSlowConnection('stale');
+  callback();
+  assert.equal(button.dataset.abwTip, undefined);
+  explainSlowConnection('first');
+  callback();
+  assert.match(button.dataset.abwTip, /Keep Prisma.*open in Chrome/);
+  window.__abwReceivePoProgress('first', 'needs_prisma');
+  assert.equal(button.textContent, 'Check PO');
+  assert.match(button.dataset.abwTip, /Keep Prisma.*open in Chrome/);
+  window.__abwReceivePoProgress('first', 'checking');
+  assert.equal(button.textContent, 'Checking PO…');
+  assert.equal(button.dataset.abwTip, undefined);
+  window.__abwReceivePoProgress('first', 'needs_prisma');
+  assert.equal(button.dataset.abwTip, undefined);
+  window.__abwReceivePoStatus('first', 'checked');
+  assert.match(button.textContent, /PO Checked/);
 });
 
 test('preview installer hooks target abw.exe and injected script gates hidden tabs and drag corner sync', () => {

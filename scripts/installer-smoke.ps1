@@ -14,20 +14,36 @@ if ((Test-Path $directory) -or (Test-Path $preferenceKey) -or
     (Get-ItemProperty $runKey -Name ABW -ErrorAction SilentlyContinue)) {
     throw 'Refusing to overwrite an existing ABW installation or startup preference.'
 }
-function Invoke-Setup([string[]] $Arguments) {
+function Invoke-Setup([string[]] $Arguments, [string] $Scenario) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process -FilePath $script:setupPath -ArgumentList $Arguments -WindowStyle Hidden -PassThru
     if (-not $process.WaitForExit(180000)) { throw 'Installer timed out.' }
+    $timer.Stop()
     if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
+    $setupBytes = (Get-Item -LiteralPath $script:setupPath).Length
+    $installedBytes = (Get-ChildItem -LiteralPath $directory -File -Recurse | Measure-Object -Property Length -Sum).Sum
+    $metric = "| $Scenario | $setupBytes | $installedBytes | $($timer.ElapsedMilliseconds) |"
+    Write-Output $metric
+    if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $metric }
 }
-function Assert-Startup([bool] $Enabled) {
+function Assert-Startup([bool] $Enabled, [bool] $Minimized = $false) {
     $value = Get-ItemProperty $runKey -Name ABW -ErrorAction SilentlyContinue
     if ($Enabled -ne [bool]$value) { throw 'Startup choice was not preserved.' }
-    if ($Enabled -and $value.ABW -ne ('"' + $directory + '\ABW.exe"')) {
-        throw 'Startup command points to the wrong executable.'
+    $expected = '"' + $directory + '\ABW.exe"'
+    if ($Minimized) { $expected += ' --minimized' }
+    if ($Enabled -and $value.ABW -ne $expected) {
+        throw "Unexpected startup command. Expected $expected"
     }
 }
+if ($env:GITHUB_STEP_SUMMARY) {
+    Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value @(
+        '', '### ABW installer measurements', '',
+        '| Scenario | Setup bytes | Installed bytes | Installer ms |',
+        '| --- | ---: | ---: | ---: |'
+    )
+}
 $script:setupPath = if ($PreviousInstaller) { (Resolve-Path -LiteralPath $PreviousInstaller).Path } else { $installers[0].FullName }
-Invoke-Setup @('/S', "/D=$directory")
+Invoke-Setup @('/S', "/D=$directory") 'Fresh silent install'
 $executable = Join-Path $directory 'ABW.exe'
 if (-not (Test-Path $executable)) { throw 'Fresh installation did not create ABW.exe.' }
 if (-not $PreviousInstaller) {
@@ -62,22 +78,25 @@ $app = Start-Process $executable -WindowStyle Hidden -PassThru
 Start-Sleep -Seconds 8
 if ($app.HasExited) { throw 'Installed app failed to stay running.' }
 $script:setupPath = $installers[0].FullName
-Invoke-Setup @('/S', '/UPDATE', "/D=$directory")
+Invoke-Setup @('/S', '/UPDATE', "/D=$directory") 'Running app upgrade with startup visible'
 Assert-Startup $true
 if ((Get-FileHash $executable -Algorithm SHA256).Hash -ne $ExpectedExecutableHash) {
     throw 'Upgrade executable differs from the verified fresh current installation.'
 }
 if ((Get-Content $sentinel -Raw).Trim() -ne 'preserve local user data') { throw 'Upgrade changed local user data.' }
 if ((Get-Content (Join-Path $dataDirectory 'settings.json') -Raw | ConvertFrom-Json).customDictionary -notcontains 'InstallerSmoke') { throw 'Upgrade lost saved preferences.' }
+Set-ItemProperty $runKey -Name ABW -Value ('"' + $executable + '" --minimized')
+Invoke-Setup @('/S', '/UPDATE', "/D=$directory") 'Upgrade with startup minimised'
+Assert-Startup $true $true
 Remove-ItemProperty $runKey -Name ABW
 Set-ItemProperty $preferenceKey -Name StartupEnabled -Value 0
-Invoke-Setup @('/S', '/UPDATE', "/D=$directory")
+Invoke-Setup @('/S', '/UPDATE', "/D=$directory") 'Upgrade with startup disabled'
 Assert-Startup $false
 if ((Get-FileHash $executable -Algorithm SHA256).Hash -ne $ExpectedExecutableHash) {
     throw 'Startup-disabled upgrade executable differs from the verified fresh current installation.'
 }
 Remove-Item -LiteralPath $preferenceKey -Recurse -Force
-Invoke-Setup @('/P', '/UPDATE', "/D=$directory")
+Invoke-Setup @('/P', '/UPDATE', "/D=$directory") 'Passive upgrade'
 Assert-Startup $false
 if ((Get-FileHash $executable -Algorithm SHA256).Hash -ne $ExpectedExecutableHash) {
     throw 'Passive upgrade executable differs from the verified fresh current installation.'

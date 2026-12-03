@@ -68,6 +68,7 @@ function PageTimingDiagnostic({ tabId }: { tabId: string }) {
           <>
             <p>Last full navigation · First byte {timing.firstByteMs === null ? "pending" : `${timing.firstByteMs} ms`} · Document load {timing.loadMs === null ? "pending" : `${timing.loadMs} ms`}</p>
             <p>Buffered HTTP resource timings · {timing.cached} cached · {timing.transferred} with network transfer · {timing.unknown} undetermined</p>
+            {timing.lastTaskTitleMs != null && <p>Last matching ABW ticket open · Task title detected after {timing.lastTaskTitleMs} ms</p>}
           </>
         )}
       </div>
@@ -224,6 +225,7 @@ export default memo(function SettingsPanel({
     "Suspend inactive background tabs",
     "Suspend hidden Wrike tabs after inactivity to reclaim WebView2 memory (~600 MB per tab) while keeping your place intact.",
   );
+  const showSuspendSelectedTab = matchesSearch(query, "Suspend Wrike while using Files or Finance");
   const showStartupTabs = matchesSearch(
     query,
     "Startup and new tabs",
@@ -248,6 +250,7 @@ export default memo(function SettingsPanel({
     showCustomContextMenu ||
     showNativeImageViewer ||
     showSuspendInactiveTabs ||
+    showSuspendSelectedTab ||
     showStartupTabs;
 
   const showDownloadNotifications = matchesSearch(
@@ -515,7 +518,7 @@ export default memo(function SettingsPanel({
                 <small>
                   <HighlightText
                     query={query}
-                    text="Suspend hidden Wrike tabs after inactivity to reclaim WebView2 memory (~600 MB per tab) while keeping your place intact."
+                    text="Suspend hidden Wrike tabs after inactivity to reduce CPU and memory use while keeping your place."
                   />
                 </small>
               </span>
@@ -537,6 +540,15 @@ export default memo(function SettingsPanel({
                 <option value={60}>60 minutes</option>
               </select>
             </label>
+          </AnimatedSettingItem>
+          <AnimatedSettingItem visible={showSuspendSelectedTab || showAbwPrefsHeader}>
+            <SettingToggle
+              checked={settings.suspendSelectedTabOnLocalScreens}
+              label="Suspend Wrike while using Files or Finance"
+              description="Apply the background tab timeout to the selected Wrike tab while Files or Finance is open. Wrike activity in that tab pauses until you return."
+              onChange={(suspendSelectedTabOnLocalScreens) => onChange({ ...settings, suspendSelectedTabOnLocalScreens })}
+              query={query}
+            />
           </AnimatedSettingItem>
           <AnimatedSettingItem visible={showStartupTabs || showAbwPrefsHeader}>
             <StartupTabsSettings

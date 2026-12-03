@@ -17,12 +17,15 @@ const booking = { media: 'D', client: 'T01', product: '3', po: '61507' };
 writeFileSync(join(folder, id + '.job'), JSON.stringify(booking));
 
 function send(request, callingOrigin = origin) {
-  const message = Buffer.from(JSON.stringify(request));
-  const size = Buffer.alloc(4);
-  size.writeUInt32LE(message.length);
+  const packets = (Array.isArray(request) ? request : [request]).flatMap(entry => {
+    const message = Buffer.from(JSON.stringify(entry));
+    const size = Buffer.alloc(4);
+    size.writeUInt32LE(message.length);
+    return [size, message];
+  });
   return spawnSync(executable, [callingOrigin], {
     env: { ...process.env, LOCALAPPDATA: root },
-    input: Buffer.concat([size, message]),
+    input: Buffer.concat(packets),
     timeout: 10000,
     windowsHide: true,
   });
@@ -38,6 +41,14 @@ function reply(request) {
 }
 
 assert.equal(send({ action: 'poll' }, 'chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/').status, 1);
+assert.deepEqual(reply({ action: 'poll' }), { jobs: [{ id, booking }] });
+const watched = send([{ action: 'watch' }, { action: 'poll', poProgress: true }]);
+assert.ifError(watched.error);
+assert.equal(watched.status, 0, watched.stderr?.toString());
+const firstFrameEnd = 4 + watched.stdout.readUInt32LE();
+assert.deepEqual(JSON.parse(watched.stdout.subarray(4, firstFrameEnd)), { watch: true, changed: true });
+assert.deepEqual(JSON.parse(watched.stdout.subarray(firstFrameEnd + 4)), { jobs: [{ id, booking }], poProgress: true });
+assert.deepEqual(reply({ action: 'progress', id, status: 'needs_prisma' }), { ok: true });
 assert.deepEqual(reply({ action: 'poll' }), { jobs: [{ id, booking }] });
 assert.deepEqual(reply({ action: 'complete', id, status: 'checked' }), { ok: true });
 assert.equal(JSON.parse(readFileSync(join(folder, id + '.result'), 'utf8')), 'checked');

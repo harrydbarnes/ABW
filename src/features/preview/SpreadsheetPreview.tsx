@@ -688,7 +688,7 @@ export default memo(function SpreadsheetPreview({
     let nonEmptyCount = 0;
     let numericCount = 0;
     let sum = 0;
-    const seenCells = new Set<string>();
+    const seenCells = normalizedRanges.length > 1 ? new Set<number>() : null;
     const rangeLabels: string[] = [];
 
     for (const bounds of normalizedRanges) {
@@ -699,11 +699,11 @@ export default memo(function SpreadsheetPreview({
       for (let r = bounds.minRow; r <= bounds.maxRow; r += 1) {
         const row = sheet.rows[r];
         for (let c = bounds.minCol; c <= bounds.maxCol; c += 1) {
-          const key = `${r}:${c}`;
-          if (seenCells.has(key)) {
-            continue;
+          if (seenCells) {
+            const key = r * sheet.columns.length + c;
+            if (seenCells.has(key)) continue;
+            seenCells.add(key);
           }
-          seenCells.add(key);
           const cell = row?.cells[c];
           const value = cell && !cell.coveredByMerge ? cell.value ?? "" : "";
           if (value.trim() !== "") {

@@ -1,6 +1,6 @@
 [package]
 name = "abw"
-version = "0.1.73"
+version = "0.1.74"
 description = "ABW - a lightweight Better Wrike desktop client"
 authors = ["Harry Barnes"]
 edition = "2021"
@@ -31,6 +31,7 @@ zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"
 windows-core = "0.62.2"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
 winreg = "0.56"
 
 [profile.release]

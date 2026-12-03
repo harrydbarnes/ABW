@@ -1,6 +1,6 @@
 pub mod po_bridge;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
@@ -153,6 +153,7 @@ struct Settings {
     has_seen_welcome: bool,
     #[serde(default)]
     suspend_inactive_tabs_minutes: u32,
+    suspend_selected_tab_on_local_screens: bool,
     #[serde(default = "default_true")]
     custom_context_menu: bool,
     #[serde(default = "default_true")]
@@ -230,6 +231,7 @@ impl Default for Settings {
             enable_finance_tab: false,
             has_seen_welcome: false,
             suspend_inactive_tabs_minutes: 30,
+            suspend_selected_tab_on_local_screens: false,
             custom_context_menu: true,
             use_native_wrike_image_viewer: true,
             theme: "default".to_owned(),
@@ -273,6 +275,8 @@ impl Settings {
             && self.enable_finance_tab == other.enable_finance_tab
             && self.has_seen_welcome == other.has_seen_welcome
             && self.suspend_inactive_tabs_minutes == other.suspend_inactive_tabs_minutes
+            && self.suspend_selected_tab_on_local_screens
+                == other.suspend_selected_tab_on_local_screens
             && self.custom_context_menu == other.custom_context_menu
             && self.use_native_wrike_image_viewer == other.use_native_wrike_image_viewer
             && self.theme == other.theme
@@ -326,6 +330,7 @@ enum WrikePane {
     Full,
     Left,
     Right,
+    PreviewLeft,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -379,6 +384,9 @@ impl Default for AppState {
 #[derive(Default)]
 struct CaptureContext {
     tab_id: String,
+    po_generation: AtomicU64,
+    po_request_id: Mutex<Option<Uuid>>,
+    task_open_timing: Mutex<TaskOpenTiming>,
     pending: Mutex<HashMap<PathBuf, PendingDownload>>,
     page_title: Mutex<String>,
     active_task_title: Mutex<Option<String>>,
@@ -392,6 +400,9 @@ impl CaptureContext {
     fn new(tab_id: &str, url: &str) -> Self {
         Self {
             tab_id: tab_id.to_owned(),
+            po_generation: AtomicU64::new(0),
+            po_request_id: Mutex::new(None),
+            task_open_timing: Mutex::default(),
             pending: Mutex::new(HashMap::new()),
             page_title: Mutex::new(String::new()),
             active_task_title: Mutex::new(None),
@@ -401,6 +412,12 @@ impl CaptureContext {
             is_title_loading: Mutex::new(true),
         }
     }
+}
+
+#[derive(Default)]
+struct TaskOpenTiming {
+    pending: Option<(Url, std::time::Instant)>,
+    last_ms: Option<u64>,
 }
 
 #[derive(Default)]
@@ -1682,7 +1699,9 @@ fn close_wrike_tab(
         Ok(())
     };
     if let Ok(mut tabs) = state.wrike_tabs.lock() {
-        tabs.remove(&tab_id);
+        if let Some(context) = tabs.remove(&tab_id) {
+            context.po_generation.fetch_add(1, Ordering::SeqCst);
+        }
     }
     if let Ok(mut suspended) = state.suspended_tabs.lock() {
         suspended.remove(&tab_id);
@@ -1743,12 +1762,20 @@ struct WrikePageTiming {
     cached: u32,
     transferred: u32,
     unknown: u32,
+    last_task_title_ms: Option<u64>,
 }
 
 #[tauri::command]
 async fn read_wrike_page_timing(app: AppHandle, tab_id: String) -> Result<WrikePageTiming, String> {
     let label = wrike_tab_label(&tab_id)?;
     let view = app.get_webview(&label).ok_or("Open a Wrike tab first.")?;
+    let last_task_title_ms =
+        find_wrike_context(app.state::<AppState>().inner(), &tab_id).and_then(|ctx| {
+            ctx.task_open_timing
+                .lock()
+                .ok()
+                .and_then(|timing| timing.last_ms)
+        });
     let (sender, receiver) = std::sync::mpsc::channel();
     view.eval_with_callback(include_str!("wrike-page-timing.js"), move |result| {
         let _ = sender.send(result);
@@ -1758,7 +1785,10 @@ async fn read_wrike_page_timing(app: AppHandle, tab_id: String) -> Result<WrikeP
         let result = receiver
             .recv_timeout(std::time::Duration::from_secs(3))
             .map_err(|_| "Wrike did not respond. Open the tab and try again.")?;
-        serde_json::from_str(&result).map_err(|_| "No Wrike page timing is available.".to_owned())
+        let mut timing: WrikePageTiming = serde_json::from_str(&result)
+            .map_err(|_| "No Wrike page timing is available.".to_owned())?;
+        timing.last_task_title_ms = last_task_title_ms;
+        Ok(timing)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1781,6 +1811,7 @@ fn open_wrike_at(
     navigate_existing: bool,
     show: bool,
 ) -> Result<(), String> {
+    let requested_at = std::time::Instant::now();
     let label = wrike_tab_label(tab_id)?;
     let parsed = Url::parse(destination).map_err(|error| format!("Invalid Wrike URL: {error}"))?;
     if !is_safe_remote_destination(&parsed) {
@@ -1795,6 +1826,11 @@ fn open_wrike_at(
         }
         resume_native_webview(&webview);
         if navigate_existing {
+            if let Some(context) = find_wrike_context(state, tab_id) {
+                if let Ok(mut timing) = context.task_open_timing.lock() {
+                    timing.pending = Some((parsed.clone(), requested_at));
+                }
+            }
             webview
                 .navigate(parsed)
                 .map_err(|error| format!("Unable to open the task in Wrike: {error}"))?;
@@ -1848,12 +1884,16 @@ fn open_wrike_at(
             })
             .unwrap_or((true, true, true));
     let context = Arc::new(CaptureContext::new(tab_id, destination));
+    if navigate_existing {
+        if let Ok(mut timing) = context.task_open_timing.lock() {
+            timing.pending = Some((parsed.clone(), requested_at));
+        }
+    }
     let title_context = Arc::clone(&context);
     let title_app = app.clone();
     let navigation_context = Arc::clone(&context);
     let navigation_app = app.clone();
     let po_webview_label = label.clone();
-    let po_tab_id = tab_id.to_owned();
     let load_context = Arc::clone(&context);
     let load_app = app.clone();
     let popup_context = Arc::clone(&context);
@@ -1894,9 +1934,12 @@ fn open_wrike_at(
                 {
                     let mut booking = serde_json::Map::new();
                     let mut automatic_id = None;
+                    let mut cancelled_id = None;
                     for (key, value) in url::form_urlencoded::parse(params.as_bytes()) {
                         if key == "automatic" {
                             automatic_id = Uuid::parse_str(&value).ok();
+                        } else if key == "automaticCancel" {
+                            cancelled_id = Uuid::parse_str(&value).ok();
                         } else if matches!(
                             key.as_ref(),
                             "media" | "client" | "product" | "po" | "start" | "end" | "total" | "plan"
@@ -1908,15 +1951,50 @@ fn open_wrike_at(
                             );
                         }
                     }
+                    if let Some(id) = cancelled_id {
+                        if from_wrike {
+                            if let Ok(mut current) = navigation_context.po_request_id.lock() {
+                                if *current == Some(id) {
+                                    *current = None;
+                                    navigation_context.po_generation.fetch_add(1, Ordering::SeqCst);
+                                }
+                            }
+                        }
+                        return false;
+                    }
                     if let Some(id) = automatic_id {
                         if from_wrike && url.as_str().len() < 8192 {
                             let app = navigation_app.clone();
                             let label = po_webview_label.clone();
-                            let tab_id = po_tab_id.clone();
+                            let context = Arc::clone(&navigation_context);
+                            if let Ok(mut current) = context.po_request_id.lock() {
+                                *current = Some(id);
+                            }
+                            let generation = context.po_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                            let requested_at = std::time::Instant::now();
                             tauri::async_runtime::spawn_blocking(move || {
-                                if let Some(status) =
-                                    po_bridge::run_job_for_tab(&tab_id, booking.into())
+                                let mut lookup_started = None;
+                                let mut acknowledged = false;
+                                if let Some(status) = po_bridge::run_job_for_tab(
+                                    &context.po_generation, generation, requested_at, booking.into(), |stage| {
+                                        if !acknowledged {
+                                            acknowledged = true;
+                                            trace_native_event(&app, &format!("po queue_ms={} stage={stage}", requested_at.elapsed().as_millis()));
+                                        }
+                                        if stage == "checking" {
+                                            lookup_started = Some(std::time::Instant::now());
+                                        } else if let Some(started) = lookup_started.take() {
+                                            trace_native_event(&app, &format!("po lookup_ms={} status={stage}", started.elapsed().as_millis()));
+                                        }
+                                        if let Some(webview) = app.get_webview(&label) {
+                                            let _ = webview.eval(format!("window.__abwReceivePoProgress?.('{id}', '{stage}');"));
+                                        }
+                                    },
+                                )
                                 {
+                                    if let Some(started) = lookup_started {
+                                        trace_native_event(&app, &format!("po lookup_ms={} status={status}", started.elapsed().as_millis()));
+                                    }
                                     if let Some(webview) = app.get_webview(&label) {
                                         let _ = webview.eval(format!(
                                             "window.__abwReceivePoStatus?.('{id}', '{status}');"
@@ -1976,6 +2054,21 @@ fn open_wrike_at(
                     .query_pairs()
                     .find_map(|(key, value)| (key == "title").then(|| value.trim().to_owned()))
                     .filter(|value| !value.is_empty());
+                if title.is_some() {
+                    let page = url.query_pairs().find_map(|(key, value)| {
+                        (key == "page").then(|| Url::parse(&value).ok()).flatten()
+                    });
+                    if let Ok(mut timing) = navigation_context.task_open_timing.lock() {
+                        if let Some((target, started)) = timing.pending.as_ref() {
+                            if started.elapsed() > std::time::Duration::from_secs(30) {
+                                timing.pending = None;
+                            } else if page.as_ref() == Some(target) {
+                                timing.last_ms = Some(started.elapsed().as_millis() as u64);
+                                timing.pending = None;
+                            }
+                        }
+                    }
+                }
                 if let Ok(mut active) = navigation_context.active_task_title.lock() {
                     *active = title;
                 }
@@ -2242,6 +2335,7 @@ fn wrike_content_geometry(
         WrikePane::Full => (0.0, host_size.width),
         WrikePane::Left => (0.0, left_width),
         WrikePane::Right => (right_x, right_width),
+        WrikePane::PreviewLeft => (0.0, (usable_width / 2.0).round()),
     };
     Ok((
         LogicalPosition::new(x, top_offset),
@@ -3049,6 +3143,8 @@ fn handle_wrike_shortcut(app: &AppHandle, url: &Url) {
                     value.as_ref(),
                     "new-tab"
                         | "close-tab"
+                        | "reopen-tab"
+                        | "quick-switch"
                         | "next-tab"
                         | "prev-tab"
                         | "select-tab"

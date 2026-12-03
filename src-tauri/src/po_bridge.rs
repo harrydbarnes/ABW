@@ -3,16 +3,20 @@ use std::{
     env, fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant, SystemTime},
 };
 use uuid::Uuid;
 
 #[cfg(windows)]
 pub mod discovery;
+#[cfg(windows)]
+mod wake;
 
 #[cfg(windows)]
 const HOST: &str = "net.insidemedia.abw.po_check";
 const MAX_AGE: Duration = Duration::from_secs(120);
+const PRISMA_WAIT: Duration = Duration::from_secs(300);
 
 fn folder() -> io::Result<PathBuf> {
     env::var_os("LOCALAPPDATA")
@@ -71,11 +75,16 @@ pub fn register(extension_id: &str) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn fresh(path: &std::path::Path) -> bool {
+    let max_age = if path.extension().is_some_and(|ext| ext == "job") {
+        PRISMA_WAIT + MAX_AGE
+    } else {
+        MAX_AGE
+    };
     fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|time| SystemTime::now().duration_since(time).ok())
-        .is_some_and(|age| age <= MAX_AGE)
+        .is_some_and(|age| age <= max_age)
 }
 
 fn write_new(path: &std::path::Path, value: &Value) -> io::Result<()> {
@@ -86,26 +95,18 @@ fn write_new(path: &std::path::Path, value: &Value) -> io::Result<()> {
     Ok(())
 }
 
-use std::collections::HashMap;
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc, Mutex, OnceLock,
-};
-
-fn tab_po_generations() -> &'static Mutex<HashMap<String, Arc<AtomicU64>>> {
-    static GENERATIONS: OnceLock<Mutex<HashMap<String, Arc<AtomicU64>>>> = OnceLock::new();
-    GENERATIONS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-pub fn run_job_for_tab(tab_id: &str, booking: Value) -> Option<&'static str> {
-    let counter = {
-        let mut map = tab_po_generations().lock().ok()?;
-        map.entry(tab_id.to_owned())
-            .or_insert_with(|| Arc::new(AtomicU64::new(0)))
-            .clone()
-    };
-    let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
-
+pub fn run_job_for_tab(
+    counter: &AtomicU64,
+    generation: u64,
+    requested_at: Instant,
+    booking: Value,
+    mut report_progress: impl FnMut(&'static str),
+) -> Option<&'static str> {
+    let lookup_budget = Duration::from_secs(25);
+    let mut deadline = requested_at + lookup_budget;
+    if counter.load(Ordering::SeqCst) != generation {
+        return None;
+    }
     if paired_origin().is_none() {
         return Some("unavailable");
     }
@@ -115,23 +116,58 @@ pub fn run_job_for_tab(tab_id: &str, booking: Value) -> Option<&'static str> {
     let id = Uuid::new_v4().to_string();
     let pending = root.join(format!("{id}.job"));
     let completed = root.join(format!("{id}.result"));
+    let progress = root.join(format!("{id}.progress"));
     if write_new(&pending, &booking).is_err() {
         return Some("unavailable");
     }
+    #[cfg(windows)]
+    if let Ok(wake) = wake::Wake::open(&root) {
+        wake.signal();
+    }
+    let mut last_progress = None;
     let mut verdict = Some("unavailable");
-    for _ in 0..90 {
+    loop {
         if counter.load(Ordering::SeqCst) != generation {
             verdict = None;
             break;
+        }
+        if let Ok(update) = fs::read_to_string(&progress) {
+            let status = match update.as_str() {
+                "\"checking\"" => Some("checking"),
+                "\"needs_prisma\"" => Some("needs_prisma"),
+                "\"signin\"" => Some("signin"),
+                _ => None,
+            };
+            if status.is_some() && status != last_progress {
+                last_progress = status;
+                if let Some(status) = status {
+                    deadline = if status == "checking" {
+                        Instant::now() + lookup_budget
+                    } else {
+                        requested_at + PRISMA_WAIT
+                    };
+                    report_progress(status);
+                }
+            }
         }
         if let Ok(result) = fs::read_to_string(&completed) {
             verdict = Some(parse_verdict(&result));
             break;
         }
-        std::thread::sleep(Duration::from_secs(1));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let poll_interval = if matches!(last_progress, Some("needs_prisma" | "signin")) {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_millis(150)
+        };
+        std::thread::sleep(remaining.min(poll_interval));
     }
     let _ = fs::remove_file(pending);
     let _ = fs::remove_file(completed);
+    let _ = fs::remove_file(progress);
     verdict
 }
 
@@ -179,7 +215,10 @@ fn process_in(root: &Path, request: Value) -> io::Result<Value> {
             for entry in fs::read_dir(root)?.flatten() {
                 let path = entry.path();
                 let ext = path.extension().and_then(|part| part.to_str());
-                if !matches!(ext, Some("job" | "result" | "finjob" | "finresult")) {
+                if !matches!(
+                    ext,
+                    Some("job" | "result" | "progress" | "finjob" | "finresult")
+                ) {
                     continue;
                 }
                 let Some(id) = path
@@ -217,11 +256,34 @@ fn process_in(root: &Path, request: Value) -> io::Result<Value> {
                     }
                 }
             }
-            if finance_jobs.is_empty() {
-                Ok(json!({ "jobs": jobs }))
-            } else {
-                Ok(json!({ "jobs": jobs, "financeJobs": finance_jobs }))
+            let mut reply = json!({ "jobs": jobs });
+            if !finance_jobs.is_empty() {
+                reply["financeJobs"] = json!(finance_jobs);
             }
+            if request["poProgress"] == true {
+                reply["poProgress"] = json!(true);
+            }
+            Ok(reply)
+        }
+        Some("progress") => {
+            let id = request["id"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .ok_or(io::ErrorKind::InvalidInput)?;
+            let status = request["status"]
+                .as_str()
+                .filter(|status| matches!(*status, "checking" | "needs_prisma" | "signin"))
+                .ok_or(io::ErrorKind::InvalidInput)?;
+            if fresh(&root.join(format!("{id}.job"))) {
+                let path = root.join(format!("{id}.progress"));
+                let payload = serde_json::to_vec(status)?;
+                if fs::read(&path).as_deref().ok() != Some(payload.as_slice()) {
+                    let mut temp = tempfile::NamedTempFile::new_in(root)?;
+                    temp.write_all(&payload)?;
+                    temp.persist(path).map_err(|error| error.error)?;
+                }
+            }
+            Ok(json!({ "ok": true }))
         }
         Some("complete") => {
             let id = request["id"]
@@ -251,32 +313,55 @@ fn process_in(root: &Path, request: Value) -> io::Result<Value> {
     }
 }
 
-fn process(request: Value) -> io::Result<Value> {
-    process_in(&folder()?, request)
-}
-
 pub fn serve(origin: &str) -> io::Result<()> {
-    if paired_origin().as_deref() != Some(origin) {
+    let root = folder()?;
+    if paired_origin_in(&root).as_deref() != Some(origin) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    #[cfg(windows)]
+    let mut wake = None;
+    loop {
+        let Some(request) = read_message(&mut input)? else {
+            return Ok(());
+        };
+        if paired_origin_in(&root).as_deref() != Some(origin) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        #[cfg(windows)]
+        let reply = if request["action"] == "watch" {
+            if let Some(event) = &wake {
+                json!({ "watch": true, "changed": wake::Wake::wait(event, 25_000)? })
+            } else {
+                wake = Some(wake::Wake::open(&root)?);
+                json!({ "watch": true, "changed": true })
+            }
+        } else {
+            process_in(&root, request).unwrap_or_else(|_| json!({ "ok": false }))
+        };
+        #[cfg(not(windows))]
+        let reply = process_in(&root, request).unwrap_or_else(|_| json!({ "ok": false }));
+        let bytes = serde_json::to_vec(&reply)?;
+        output.write_all(&(bytes.len() as u32).to_le_bytes())?;
+        output.write_all(&bytes)?;
+        output.flush()?;
+    }
+}
+
+fn read_message(input: &mut impl Read) -> io::Result<Option<Value>> {
     let mut length = [0; 4];
-    input.read_exact(&mut length)?;
+    if input.read(&mut length[..1])? == 0 {
+        return Ok(None);
+    }
+    input.read_exact(&mut length[1..])?;
     let length = u32::from_le_bytes(length) as usize;
     if length == 0 || length > 8192 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut bytes = vec![0; length];
     input.read_exact(&mut bytes)?;
-    let reply = serde_json::from_slice(&bytes)
-        .ok()
-        .and_then(|request| process(request).ok())
-        .unwrap_or_else(|| json!({ "ok": false }));
-    let bytes = serde_json::to_vec(&reply)?;
-    let mut output = io::stdout().lock();
-    output.write_all(&(bytes.len() as u32).to_le_bytes())?;
-    output.write_all(&bytes)?;
-    output.flush()
+    Ok(Some(serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
 }
 
 #[cfg(test)]
@@ -306,6 +391,55 @@ mod tests {
         assert_eq!(parse_verdict("\"signin\""), "signin");
         assert_eq!(parse_verdict("\"other\""), "unavailable");
         assert_eq!(parse_verdict(""), "unavailable");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn request_wake_reaches_a_waiting_native_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let listening = wake::Wake::open(dir.path()).unwrap();
+        assert!(!listening.wait(0).unwrap());
+        let root = dir.path().to_owned();
+        let signal = std::thread::spawn(move || wake::Wake::open(&root).unwrap().signal());
+        assert!(listening.wait(2000).unwrap());
+        signal.join().unwrap();
+        assert!(
+            !listening.wait(0).unwrap(),
+            "The event should reset after a wake."
+        );
+    }
+
+    #[test]
+    fn progress_preserves_the_booking_until_prisma_is_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        write_new(
+            &dir.path().join(format!("{id}.job")),
+            &json!({ "po": "61507" }),
+        )
+        .unwrap();
+        for status in ["needs_prisma", "checking", "signin", "checking"] {
+            process_in(
+                dir.path(),
+                json!({ "action": "progress", "id": id, "status": status }),
+            )
+            .unwrap();
+            let stored = fs::read_to_string(dir.path().join(format!("{id}.progress"))).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), status);
+        }
+        let pending =
+            process_in(dir.path(), json!({ "action": "poll", "poProgress": true })).unwrap();
+        assert_eq!(pending["poProgress"], true);
+        assert_eq!(pending["jobs"][0]["id"], id.to_string());
+        process_in(
+            dir.path(),
+            json!({ "action": "complete", "id": id, "status": "checked" }),
+        )
+        .unwrap();
+        assert_eq!(
+            process_in(dir.path(), json!({"action":"poll"})).unwrap()["jobs"],
+            json!([])
+        );
     }
 
     #[test]
