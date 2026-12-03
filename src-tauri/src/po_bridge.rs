@@ -189,6 +189,10 @@ pub fn run_finance_job(kind: &str, payload: Value, timeout_secs: u64) -> Result<
         }),
     )
     .map_err(|e| format!("Could not queue Prisma job: {e}"))?;
+    #[cfg(windows)]
+    if let Ok(wake) = wake::Wake::open(&root) {
+        wake.signal();
+    }
 
     let mut result: Option<Result<Value, String>> = None;
     for _ in 0..timeout_secs.max(5) {
@@ -332,12 +336,28 @@ pub fn serve(origin: &str) -> io::Result<()> {
         }
         #[cfg(windows)]
         let reply = if request["action"] == "watch" {
-            if let Some(event) = &wake {
-                json!({ "watch": true, "changed": wake::Wake::wait(event, 25_000)? })
+            let changed = if let Some(event) = &wake {
+                wake::Wake::wait(event, 25_000)?
             } else {
                 wake = Some(wake::Wake::open(&root)?);
-                json!({ "watch": true, "changed": true })
+                true
+            };
+            let mut reply = json!({ "watch": true, "rpc": true, "changed": changed });
+            if changed && request["includeJobs"] == true {
+                if let Ok(poll_reply) = process_in(
+                    &root,
+                    json!({ "action": "poll", "poProgress": request["poProgress"] == true }),
+                ) {
+                    if let (Some(target), Some(source)) =
+                        (reply.as_object_mut(), poll_reply.as_object())
+                    {
+                        for (key, value) in source {
+                            target.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
             }
+            reply
         } else {
             process_in(&root, request).unwrap_or_else(|_| json!({ "ok": false }))
         };
