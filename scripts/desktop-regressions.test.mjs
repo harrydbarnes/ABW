@@ -561,14 +561,14 @@ test('injected script gates theme, inbox, and corner polling/listeners to the to
   assert.match(startBody, /if \(abwIsTopFrame\)\s*\{\s*abwScheduleCornerSync\(\);\s*abwScheduleThemeDetect\(350\);\s*\}/);
 });
 
-test('Open in Prisma appears before top-right link icon for nested Prisma Link rows and HTTPS links', () => {
+test('Open in Prisma appears to the left of top-right link icon including across Shadow DOM', () => {
   const po = readFileSync(new URL('../src-tauri/src/task-po.js', import.meta.url), 'utf8');
   const nameLine = po.slice(po.indexOf('  const actionSelector ='), po.indexOf('  const panelObserver ='));
-  const fnStart = po.indexOf('  function syncPrismaLink(panel, close)');
+  const fnStart = po.indexOf('  function parentAcrossShadow(node)');
   const fnEnd = po.indexOf('  function sync()', fnStart);
   assert.ok(fnStart >= 0 && fnEnd > fnStart);
 
-  function makeNode({ tag = 'div', text = '', href = '', attrs = {}, rect = { top: 10, left: 0, right: 0, width: 20, height: 24 }, children = [] } = {}) {
+  function makeNode({ tag = 'div', text = '', href = '', attrs = {}, rect = { top: 10, left: 0, right: 0, width: 20, height: 24 }, children = [], shadowChildren = null } = {}) {
     const node = {
       tagName: tag.toUpperCase(),
       textContent: text,
@@ -576,6 +576,8 @@ test('Open in Prisma appears before top-right link icon for nested Prisma Link r
       parentElement: null,
       children,
       nextElementSibling: null,
+      shadowRoot: null,
+      getRootNode: () => node._root || node,
       getAttribute: (k) => attrs[k] ?? null,
       matches: (sel) => (sel.includes('button') && (tag === 'button' || attrs.role === 'button')),
       contains: (other) => other === node || children.some((c) => c.contains(other)),
@@ -593,9 +595,29 @@ test('Open in Prisma appears before top-right link icon for nested Prisma Link r
         if (sel.includes('a[href^="https://"]')) return all.filter((n) => n.href && n.href.startsWith('https://'));
         return all.filter((n) => n.tagName === 'BUTTON' || n.getAttribute('role') === 'button');
       },
-      before: (el) => { node.insertedBefore = el; el.nextElementSibling = node; },
     };
     for (const ch of children) ch.parentElement = node;
+    if (shadowChildren) {
+      const sr = {
+        host: node,
+        children: shadowChildren,
+        querySelectorAll: (sel) => {
+          const all = [];
+          const walk = (cur) => {
+            for (const ch of cur.children) {
+              all.push(ch);
+              walk(ch);
+            }
+          };
+          walk(sr);
+          if (sel === '*') return all;
+          if (sel.includes('a[href^="https://"]')) return all.filter((n) => n.href && n.href.startsWith('https://'));
+          return all.filter((n) => n.tagName === 'BUTTON' || n.getAttribute('role') === 'button');
+        },
+      };
+      for (const ch of shadowChildren) ch._root = sr;
+      node.shadowRoot = sr;
+    }
     return node;
   }
 
@@ -603,28 +625,37 @@ test('Open in Prisma appears before top-right link icon for nested Prisma Link r
     'https://go.mediaocean.com/campaign-management/?_ctx=abc#campaign-id=CP3M939',
     'https://groupmuk-my.sharepoint.com/prisma',
   ]) {
-    const inserted = [];
+    const appended = [];
     const prismaButton = {
       href: '',
-      nextElementSibling: null,
-      remove: () => inserted.push('removed'),
+      style: {},
+      parentElement: null,
+      remove: () => { prismaButton.parentElement = null; },
     };
+    const host = { append: (el) => { el.parentElement = host; appended.push(el); } };
     const linkIcon = makeNode({ tag: 'button', attrs: {}, rect: { top: 12, left: 800, right: 824, width: 24, height: 24 } });
     const moreBtn = makeNode({ tag: 'button', attrs: {}, rect: { top: 12, left: 830, right: 854, width: 24, height: 24 } });
     const closeBtn = makeNode({ tag: 'button', attrs: { 'aria-label': 'Close' }, rect: { top: 12, left: 860, right: 884, width: 24, height: 24 } });
     const header = makeNode({ rect: { top: 8, left: 0, right: 900, width: 900, height: 48 }, children: [linkIcon, moreBtn, closeBtn] });
     const labelInner = makeNode({ tag: 'span', text: 'Prisma Link' });
-    const labelCell = makeNode({ children: [labelInner] });
     const linkEl = makeNode({ tag: 'a', href: url, text: 'Prisma Media - prsm-cm...' });
-    const valueCell = makeNode({ children: [linkEl] });
-    const row = makeNode({ rect: { top: 200, left: 0, right: 500, width: 500, height: 36 }, children: [labelCell, valueCell] });
-    const panel = makeNode({ rect: { top: 0, left: 0, right: 900, width: 900, height: 700 }, children: [header, row] });
+    const shadowRowHost = makeNode({
+      tag: 'wrike-custom-field',
+      rect: { top: 200, left: 0, right: 500, width: 500, height: 36 },
+      shadowChildren: [labelInner, linkEl],
+    });
+    const panel = makeNode({ rect: { top: 0, left: 0, right: 900, width: 900, height: 700 }, children: [header, shadowRowHost] });
 
-    const syncPrismaLink = new Function('prismaButton', 'document', `${nameLine}\n${po.slice(fnStart, fnEnd)}\nreturn syncPrismaLink;`)(prismaButton, { getElementById: () => null });
-    syncPrismaLink(panel, closeBtn);
+    const syncPrismaLink = new Function('prismaButton', 'document', 'innerWidth', `${nameLine}\n${po.slice(fnStart, fnEnd)}\nreturn syncPrismaLink;`)(
+      prismaButton,
+      { getElementById: () => null },
+      1000,
+    );
+    syncPrismaLink(panel, closeBtn, host);
     assert.equal(prismaButton.href, url);
-    assert.equal(linkIcon.insertedBefore, prismaButton);
-    assert.equal(inserted.length, 0);
+    assert.equal(appended.length, 1);
+    assert.equal(prismaButton.style.right, '208px');
+    assert.equal(prismaButton.style.top, '12px');
   }
 });
 

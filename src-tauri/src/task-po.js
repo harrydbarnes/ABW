@@ -3,17 +3,25 @@
   const style = document.createElement('style');
   style.textContent = `
     .abw-open-prisma {
+      position: fixed;
+      z-index: 2147483645;
       display: inline-flex;
       align-items: center;
       white-space: nowrap;
-      margin-inline-end: 6px;
-      padding: 3px 7px;
+      padding: 3px 9px;
+      border: 1px solid #aab4c5;
       border-radius: 6px;
-      color: inherit;
-      font: 500 12px system-ui;
+      background: Canvas;
+      color: CanvasText;
+      font: 500 12px/1.25 system-ui;
       text-decoration: none;
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease;
     }
-    .abw-open-prisma:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
+    .abw-open-prisma:hover {
+      background: #f3f6fc;
+      border-color: #7d95c4;
+    }
     .abw-check-po-btn {
       position: fixed;
       z-index: 1000;
@@ -248,45 +256,75 @@
   prismaButton.rel = 'noopener noreferrer';
   prismaButton.addEventListener('click', event => event.stopPropagation());
 
-  function syncPrismaLink(panel, close) {
-    const links = panel.querySelectorAll('a[href^="https://"]:not(.abw-open-prisma)');
-    const fieldLink = [...links].find(link => {
-      for (let row = link.parentElement, depth = 0; row && row !== panel && depth < 10; row = row.parentElement, depth++) {
-        if (row.querySelectorAll('a[href^="https://"]').length > 1 || row.getBoundingClientRect().height > 120) break;
-        for (const node of row.querySelectorAll('*')) {
-          if (!node.contains(link) && !link.contains(node) && /^prisma link[\s*:]*$/i.test(node.textContent.trim())) {
+  function parentAcrossShadow(node) {
+    if (!node) return null;
+    if (node.parentElement) return node.parentElement;
+    const root = node.getRootNode?.();
+    return root && root !== node && root.host ? root.host : null;
+  }
+
+  function queryAllDeep(root, selector) {
+    const out = [];
+    if (!root?.querySelectorAll) return out;
+    const queue = [root];
+    const seen = new Set();
+    while (queue.length) {
+      const current = queue.shift();
+      if (!current || seen.has(current)) continue;
+      seen.add(current);
+      if (current.shadowRoot) queue.push(current.shadowRoot);
+      if (current.querySelectorAll) {
+        for (const match of current.querySelectorAll(selector)) out.push(match);
+        for (const el of current.querySelectorAll('*')) {
+          if (el.shadowRoot) queue.push(el.shadowRoot);
+        }
+      }
+    }
+    return out;
+  }
+
+  function syncPrismaLink(panel, close, host) {
+    const links = queryAllDeep(panel, 'a[href^="https://"]:not(.abw-open-prisma)');
+    const fieldLink = links.find(link => {
+      for (let row = parentAcrossShadow(link), depth = 0; row && row !== panel && depth < 12; row = parentAcrossShadow(row), depth++) {
+        if (queryAllDeep(row, 'a[href^="https://"]').length > 1 || row.getBoundingClientRect().height > 140) break;
+        const text = String(row.innerText || row.textContent || '');
+        if (/^\s*prisma link[\s*:]*$/im.test(text)) return true;
+        for (const node of queryAllDeep(row, '*')) {
+          if (!node.contains?.(link) && !link.contains?.(node) && /^prisma link[\s*:]*$/i.test(String(node.textContent || '').trim())) {
             return true;
           }
         }
       }
       return false;
     });
-    let copyLink;
-    if (fieldLink) {
-      const closeRect = close.getBoundingClientRect();
-      for (let header = close.parentElement; header && header !== panel && header.getBoundingClientRect().height < 160; header = header.parentElement) {
-        const actions = [...header.querySelectorAll(actionSelector)].filter(
-          el => el !== close && el !== prismaButton && !el.contains(close) && el.getBoundingClientRect().width
-        );
-        copyLink = actions.find(el => /permalink|copy.{0,12}link|get.{0,8}link|share.{0,8}link|\blink\b/i.test(name(el).trim()));
-        if (copyLink) break;
-        const leftRowButtons = actions
-          .filter(el => el.matches('button, [role="button"]'))
-          .map(el => ({ el, rect: el.getBoundingClientRect() }))
-          .filter(({ rect }) => Math.abs(rect.top - closeRect.top) < 20 && rect.right <= closeRect.left + 4 && closeRect.left - rect.right < 140)
-          .sort((a, b) => a.rect.left - b.rect.left);
-        if (leftRowButtons.length) {
-          copyLink = leftRowButtons[0].el;
-          break;
-        }
-      }
-    }
-    if (!fieldLink || !copyLink) {
+    if (!fieldLink) {
       prismaButton.remove();
       return;
     }
+    let copyLink;
+    const closeRect = close.getBoundingClientRect();
+    for (let header = parentAcrossShadow(close); header && header !== panel && header.getBoundingClientRect().height < 160; header = parentAcrossShadow(header)) {
+      const actions = queryAllDeep(header, actionSelector).filter(
+        el => el !== close && el !== prismaButton && !el.contains?.(close) && el.getBoundingClientRect().width
+      );
+      copyLink = actions.find(el => /permalink|copy.{0,12}link|get.{0,8}link|share.{0,8}link|\blink\b/i.test(name(el).trim()));
+      if (copyLink) break;
+      const leftRowButtons = actions
+        .filter(el => el.matches?.('button, [role="button"]'))
+        .map(el => ({ el, rect: el.getBoundingClientRect() }))
+        .filter(({ rect }) => Math.abs(rect.top - closeRect.top) < 20 && rect.right <= closeRect.left + 4 && closeRect.left - rect.right < 140)
+        .sort((a, b) => a.rect.left - b.rect.left);
+      if (leftRowButtons.length) {
+        copyLink = leftRowButtons[0].el;
+        break;
+      }
+    }
     if (prismaButton.href !== fieldLink.href) prismaButton.href = fieldLink.href;
-    if (prismaButton.nextElementSibling !== copyLink) copyLink.before(prismaButton);
+    const anchorRect = copyLink ? copyLink.getBoundingClientRect() : closeRect;
+    prismaButton.style.top = Math.max(4, Math.round(anchorRect.top + (anchorRect.height - 24) / 2)) + 'px';
+    prismaButton.style.right = Math.max(8, Math.round(innerWidth - (copyLink ? anchorRect.left - 8 : anchorRect.left - 68))) + 'px';
+    if (prismaButton.parentElement !== host) host.append(prismaButton);
   }
 
   function sync() {
@@ -329,12 +367,12 @@
     }
     if (!anchor) {bindCachedPanel(null, null); button.remove(); prismaButton.remove(); syncTaskTitle(null); lastBooking = ''; clearPending(true); pendingManualCheck = undefined; expandedMoreFor = ''; lastPanelEl = null; lastPanelFingerprint = ''; lastValues = null; return;}
     syncTaskTitle(panel);
-    syncPrismaLink(panel, anchor);
+    const host = anchor.closest('dialog:modal') || document.body;
+    syncPrismaLink(panel, anchor, host);
     const r = anchor.getBoundingClientRect();
     button.style.zIndex = '2147483645';
     button.style.top = (r.bottom + 8) + 'px';
     button.style.right = Math.max(8, innerWidth-r.right) + 'px';
-    const host = anchor.closest('dialog:modal') || document.body;
     if (button.parentElement !== host) host.append(button);
     const values = bookingValues();
     if (pendingManualCheck) {
