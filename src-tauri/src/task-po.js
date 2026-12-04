@@ -252,7 +252,7 @@
     schedule();
   }
   const titleSelector = 'textarea[aria-label*="title" i], [data-test-id*="title" i], [data-testid*="title" i], h1, [role="heading"], textarea';
-  let reservedTitleEl = null;
+  let reservedTitleEls = [];
   let copyToastTimer = 0;
   const copyToast = document.createElement('div');
   copyToast.className = 'abw-copy-toast';
@@ -260,31 +260,53 @@
   copyToast.textContent = 'Copied task title';
 
   function clearReservedTitle() {
-    if (reservedTitleEl) {
-      reservedTitleEl.style.marginRight = reservedTitleEl.dataset?.abwPrevMarginRight ?? '';
-      if (reservedTitleEl.dataset) delete reservedTitleEl.dataset.abwPrevMarginRight;
-      reservedTitleEl = null;
+    for (const el of reservedTitleEls) {
+      el.style.maxWidth = el.dataset?.abwPrevMaxWidth ?? '';
+      el.style.boxSizing = el.dataset?.abwPrevBoxSizing ?? '';
+      if (el.dataset) {
+        delete el.dataset.abwPrevMaxWidth;
+        delete el.dataset.abwPrevBoxSizing;
+      }
     }
+    reservedTitleEls = [];
+  }
+
+  function clampElementMaxWidth(el, maxWidth) {
+    if (!el) return;
+    if (el.dataset && el.dataset.abwPrevMaxWidth === undefined) {
+      el.dataset.abwPrevMaxWidth = el.style.maxWidth || '';
+      el.dataset.abwPrevBoxSizing = el.style.boxSizing || '';
+    }
+    el.style.boxSizing = 'border-box';
+    el.style.maxWidth = maxWidth + 'px';
+    if (!reservedTitleEls.includes(el)) reservedTitleEls.push(el);
   }
 
   function reserveTitleSpace(activePanel, rightLimit) {
-    const titleEl = activePanel?.querySelector?.(titleSelector);
+    const titleEl = queryAllDeep(activePanel, titleSelector).find(el => el.getBoundingClientRect?.().width > 0);
     if (!titleEl) {
       clearReservedTitle();
       return;
     }
-    const target = titleEl.parentElement && titleEl.parentElement.getBoundingClientRect().width > titleEl.getBoundingClientRect().width
-      ? titleEl.parentElement
-      : titleEl;
-    if (reservedTitleEl && reservedTitleEl !== target) clearReservedTitle();
-    const targetRect = target.getBoundingClientRect();
-    const reserve = Math.max(0, Math.ceil(targetRect.right - rightLimit));
-    if (reserve > 0) {
-      if (target.dataset && target.dataset.abwPrevMarginRight === undefined) {
-        target.dataset.abwPrevMarginRight = target.style.marginRight || '';
+    const titleRect = titleEl.getBoundingClientRect();
+    const maxWidth = Math.max(120, Math.floor(rightLimit - titleRect.left));
+    const parent = parentAcrossShadow(titleEl);
+    const parentRect = parent?.getBoundingClientRect?.();
+    const targets = [titleEl];
+    if (parent && parent !== activePanel && parentRect && parentRect.right > rightLimit && parentRect.height < 140) {
+      targets.push(parent);
+    }
+    for (const prev of reservedTitleEls) {
+      if (!targets.includes(prev)) {
+        clearReservedTitle();
+        break;
       }
-      target.style.marginRight = reserve + 'px';
-      reservedTitleEl = target;
+    }
+    if (titleRect.right > rightLimit || (parentRect && parentRect.right > rightLimit)) {
+      clampElementMaxWidth(titleEl, maxWidth);
+      if (targets.length > 1 && parentRect) {
+        clampElementMaxWidth(parent, Math.max(120, Math.floor(rightLimit - parentRect.left)));
+      }
     }
   }
 
