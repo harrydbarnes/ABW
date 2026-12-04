@@ -646,10 +646,12 @@ test('Open in Prisma appears to the left of top-right link icon including across
     });
     const panel = makeNode({ rect: { top: 0, left: 0, right: 900, width: 900, height: 700 }, children: [header, shadowRowHost] });
 
-    const syncPrismaLink = new Function('prismaButton', 'document', 'innerWidth', `${nameLine}\n${po.slice(fnStart, fnEnd)}\nreturn syncPrismaLink;`)(
+    const syncPrismaLink = new Function('prismaButton', 'document', 'innerWidth', 'clearReservedTitle', 'reserveTitleSpace', `${nameLine}\n${po.slice(fnStart, fnEnd)}\nreturn syncPrismaLink;`)(
       prismaButton,
       { getElementById: () => null },
       1000,
+      () => {},
+      () => {},
     );
     syncPrismaLink(panel, closeBtn, host);
     assert.equal(prismaButton.href, url);
@@ -657,6 +659,11 @@ test('Open in Prisma appears to the left of top-right link icon including across
     assert.equal(prismaButton.style.right, '208px');
     assert.equal(prismaButton.style.top, '12px');
   }
+
+  assert.match(po, /\.abw-open-prisma:hover\s*\{[^}]*transform:\s*translateY\(-1px\)/);
+  assert.match(po, /\.abw-copy-toast/);
+  assert.match(po, /function onPanelTitleClick\(event\)/);
+  assert.match(po, /function reserveTitleSpace\(/);
 });
 
 test('injected Wrike performance guards block only configured trackers, add preconnects, and narrow PO/transition work', () => {

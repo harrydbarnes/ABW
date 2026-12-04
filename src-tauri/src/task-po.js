@@ -16,11 +16,32 @@
       font: 500 12px/1.25 system-ui;
       text-decoration: none;
       cursor: pointer;
-      transition: background-color 140ms ease, border-color 140ms ease;
+      transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
     }
     .abw-open-prisma:hover {
+      transform: translateY(-1px);
       background: #f3f6fc;
       border-color: #7d95c4;
+      box-shadow: 0 3px 10px rgba(16, 29, 53, .12);
+    }
+    .abw-open-prisma:active { transform: translateY(0); box-shadow: none; }
+    .abw-copy-toast {
+      position: fixed;
+      z-index: 2147483646;
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: #176640;
+      color: #fff;
+      font: 500 12px/1.3 system-ui;
+      box-shadow: 0 4px 14px rgba(16, 29, 53, .18);
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(4px);
+      transition: opacity 150ms ease, transform 150ms ease;
+    }
+    .abw-copy-toast.visible {
+      opacity: 1;
+      transform: translateY(0);
     }
     .abw-check-po-btn {
       position: fixed;
@@ -76,8 +97,8 @@
     }
     @keyframes abw-po-check-spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) {
-      .abw-check-po-btn { transition: none; }
-      .abw-check-po-btn:hover { transform: none; }
+      .abw-open-prisma, .abw-check-po-btn, .abw-copy-toast { transition: none; }
+      .abw-open-prisma:hover, .abw-check-po-btn:hover { transform: none; }
       .abw-check-po-btn[aria-busy="true"]::before { animation: none; }
     }
   `;
@@ -230,12 +251,71 @@
     lastPanelFingerprint = '';
     schedule();
   }
+  const titleSelector = 'textarea[aria-label*="title" i], [data-test-id*="title" i], [data-testid*="title" i], h1, [role="heading"], textarea';
+  let reservedTitleEl = null;
+  let copyToastTimer = 0;
+  const copyToast = document.createElement('div');
+  copyToast.className = 'abw-copy-toast';
+  copyToast.setAttribute('role', 'status');
+  copyToast.textContent = 'Copied task title';
+
+  function clearReservedTitle() {
+    if (reservedTitleEl) {
+      reservedTitleEl.style.marginRight = reservedTitleEl.dataset?.abwPrevMarginRight ?? '';
+      if (reservedTitleEl.dataset) delete reservedTitleEl.dataset.abwPrevMarginRight;
+      reservedTitleEl = null;
+    }
+  }
+
+  function reserveTitleSpace(activePanel, rightLimit) {
+    const titleEl = activePanel?.querySelector?.(titleSelector);
+    if (!titleEl) {
+      clearReservedTitle();
+      return;
+    }
+    const target = titleEl.parentElement && titleEl.parentElement.getBoundingClientRect().width > titleEl.getBoundingClientRect().width
+      ? titleEl.parentElement
+      : titleEl;
+    if (reservedTitleEl && reservedTitleEl !== target) clearReservedTitle();
+    const targetRect = target.getBoundingClientRect();
+    const reserve = Math.max(0, Math.ceil(targetRect.right - rightLimit));
+    if (reserve > 0) {
+      if (target.dataset && target.dataset.abwPrevMarginRight === undefined) {
+        target.dataset.abwPrevMarginRight = target.style.marginRight || '';
+      }
+      target.style.marginRight = reserve + 'px';
+      reservedTitleEl = target;
+    }
+  }
+
+  function showCopiedTitleToast(targetEl) {
+    clearTimeout(copyToastTimer);
+    const rect = targetEl.getBoundingClientRect();
+    copyToast.style.top = Math.max(6, Math.round(rect.top - 28)) + 'px';
+    copyToast.style.left = Math.max(8, Math.round(rect.left)) + 'px';
+    if (!copyToast.isConnected) document.body?.append(copyToast);
+    copyToast.classList.add('visible');
+    copyToastTimer = setTimeout(() => copyToast.classList.remove('visible'), 1500);
+  }
+
+  function onPanelTitleClick(event) {
+    const target = event.target instanceof Element ? event.target.closest?.(titleSelector) : null;
+    if (!target || !cachedPanel?.contains(target)) return;
+    const selection = window.getSelection?.();
+    if (selection && !selection.isCollapsed && String(selection).trim()) return;
+    const raw = target.value ?? target.textContent ?? '';
+    const clean = String(raw).replace(/\s+/g, ' ').trim();
+    if (clean.length < 2) return;
+    navigator.clipboard?.writeText?.(clean).then(() => showCopiedTitleToast(target)).catch(() => {});
+  }
+
   function bindCachedPanel(nextAnchor, nextPanel) {
     if (cachedAnchor === nextAnchor && cachedPanel === nextPanel && lastHref === location.href) {
       return;
     }
     panelCleanup?.();
     panelCleanup = null;
+    clearReservedTitle();
     cachedAnchor = nextAnchor;
     cachedPanel = nextPanel;
     lastHref = nextPanel ? location.href : '';
@@ -243,10 +323,12 @@
     panelObserver.observe(nextPanel, { childList: true, subtree: true, characterData: true, attributeFilter: ['href'] });
     nextPanel.addEventListener('input', onPanelFieldChange, true);
     nextPanel.addEventListener('change', onPanelFieldChange, true);
+    nextPanel.addEventListener('click', onPanelTitleClick, true);
     panelCleanup = () => {
       panelObserver.disconnect();
       nextPanel.removeEventListener('input', onPanelFieldChange, true);
       nextPanel.removeEventListener('change', onPanelFieldChange, true);
+      nextPanel.removeEventListener('click', onPanelTitleClick, true);
     };
   }
   const prismaButton = document.createElement('a');
@@ -300,6 +382,7 @@
     });
     if (!fieldLink) {
       prismaButton.remove();
+      clearReservedTitle();
       return;
     }
     let copyLink;
@@ -322,9 +405,12 @@
     }
     if (prismaButton.href !== fieldLink.href) prismaButton.href = fieldLink.href;
     const anchorRect = copyLink ? copyLink.getBoundingClientRect() : closeRect;
+    const rightPx = Math.max(8, Math.round(innerWidth - (copyLink ? anchorRect.left - 8 : anchorRect.left - 68)));
     prismaButton.style.top = Math.max(4, Math.round(anchorRect.top + (anchorRect.height - 24) / 2)) + 'px';
-    prismaButton.style.right = Math.max(8, Math.round(innerWidth - (copyLink ? anchorRect.left - 8 : anchorRect.left - 68))) + 'px';
+    prismaButton.style.right = rightPx + 'px';
     if (prismaButton.parentElement !== host) host.append(prismaButton);
+    const btnWidth = prismaButton.getBoundingClientRect?.().width || 104;
+    reserveTitleSpace(panel, innerWidth - rightPx - btnWidth - 10);
   }
 
   function sync() {
