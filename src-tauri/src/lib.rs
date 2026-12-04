@@ -3929,7 +3929,7 @@ mod tests {
     fn parse_wrike_deep_link_accepts_wrikeapp_and_https_wrike_urls_only() {
         assert_eq!(
             parse_wrike_deep_link("wrikeapp://app-eu.wrike.com/open.htm?id=4527006164").as_deref(),
-            Some("https://app-eu.wrike.com/open.htm?id=4527006164")
+            Some("https://app-eu.wrike.com/open.htm?id=4527006164&forceweb=true")
         );
         assert_eq!(
             parse_wrike_deep_link("https://www.wrike.com/workspace.htm").as_deref(),
