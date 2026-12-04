@@ -1875,11 +1875,13 @@ export function App() {
       topBannerInsetRef.current,
       wrikeSplitRatioRef.current,
     ).catch(() => undefined);
-    await launchWrike(tabId, launchUrl);
+    await Promise.all([
+      launchWrike(tabId, launchUrl),
+      hideOnlyVisibleWrikeTabs([tabId]),
+    ]);
     initializedTabIdsRef.current.add(tabId);
     visibleWrikeTabIdsRef.current.add(tabId);
     tabLastActiveAtRef.current.set(tabId, Date.now());
-    await hideOnlyVisibleWrikeTabs([tabId]);
     setScreen("wrike");
   }
 

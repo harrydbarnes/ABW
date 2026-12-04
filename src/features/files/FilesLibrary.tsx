@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { loadCachedPdfHead, loadCachedSpreadsheetPreview } from "../preview/previewCache";
 import type { DownloadRecord, FileFilter } from "../../types";
 
 interface Props {
@@ -87,12 +88,38 @@ export const FilesLibrary = memo(function FilesLibrary({
   const listRef = useRef<HTMLDivElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const prefetchTimerRef = useRef<number | null>(null);
   const todayString = useMemo(() => new Date().toDateString(), [downloads]);
   const [colWidths, setColWidths] = useState<FilesColumnWidths | null>(() => loadColumnWidths());
   const [draggingCol, setDraggingCol] = useState<keyof FilesColumnWidths | null>(null);
 
+  const cancelPreviewPrefetch = () => {
+    if (prefetchTimerRef.current !== null) {
+      window.clearTimeout(prefetchTimerRef.current);
+      prefetchTimerRef.current = null;
+    }
+  };
+
+  const schedulePreviewPrefetch = (file: DownloadRecord) => {
+    if (file.demo || file.id === selectedId) return;
+    cancelPreviewPrefetch();
+    prefetchTimerRef.current = window.setTimeout(() => {
+      prefetchTimerRef.current = null;
+      if (file.kind === "pdf") {
+        void import("../preview/PdfPreview");
+        void loadCachedPdfHead(file).catch(() => undefined);
+      } else if (file.kind === "spreadsheet") {
+        void import("../preview/SpreadsheetPreview");
+        void loadCachedSpreadsheetPreview(file).catch(() => undefined);
+      } else if (/^(?:png|jpe?g|gif|webp|bmp|svg)$/i.test(file.extension.trim())) {
+        void import("../preview/ImagePreview");
+      }
+    }, 80);
+  };
+
   useEffect(() => {
     return () => {
+      cancelPreviewPrefetch();
       dragCleanupRef.current?.();
     };
   }, []);
@@ -324,6 +351,8 @@ export const FilesLibrary = memo(function FilesLibrary({
                 ].join(" ")}
                 data-download-id={file.id}
                 key={file.id}
+                onPointerEnter={() => schedulePreviewPrefetch(file)}
+                onPointerLeave={cancelPreviewPrefetch}
                 role="listitem"
               >
                 <button

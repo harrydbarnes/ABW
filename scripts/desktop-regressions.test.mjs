@@ -640,9 +640,14 @@ test('injected Wrike performance guards block only configured trackers, add prec
   assert.equal(abwIsBlockedTrackerUrl('https://pagead2.googlesyndication.com/ccm/collect'), true);
   assert.equal(abwIsBlockedTrackerUrl('https://api2.amplitude.com/2/httpapi'), true);
   assert.equal(abwIsBlockedTrackerUrl('https://gs.amplitude.com/sdk/v1/decide'), true);
+  assert.equal(abwIsBlockedTrackerUrl('https://app-eu.wrike.com/stat/track'), true);
+  assert.equal(abwIsBlockedTrackerUrl('https://www.wrike.com/stat/site'), true);
+  assert.equal(abwIsBlockedTrackerUrl('https://www.wrike.com/metrics/g/collect'), true);
+  assert.equal(abwIsBlockedTrackerUrl('https://lst.wrike.com/frontend/legacy/wrikeTracker.js'), true);
 
   assert.equal(abwIsBlockedTrackerUrl('https://sst.wrike.com/frontend/app.js'), false);
   assert.equal(abwIsBlockedTrackerUrl('https://app-eu.wrike.com/ui/table_view'), false);
+  assert.equal(abwIsBlockedTrackerUrl('https://app-eu.wrike.com/workspace.htm'), false);
   assert.equal(abwIsBlockedTrackerUrl('https://go.mediaocean.com/campaign-management/'), false);
   assert.equal(abwIsBlockedTrackerUrl('https://static.ada.support/embed2.js'), false);
 

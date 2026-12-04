@@ -22,9 +22,20 @@
     try {
       const parsed = new URL(String(raw), window.location?.href || "https://www.wrike.com");
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-      return /^(?:.+\.)?(?:googletagmanager\.com|googlesyndication\.com|amplitude\.com)$/i.test(
-        parsed.hostname
-      );
+      if (
+        /^(?:.+\.)?(?:googletagmanager\.com|googlesyndication\.com|amplitude\.com)$/i.test(
+          parsed.hostname
+        )
+      ) {
+        return true;
+      }
+      if (/^(?:.+\.)?wrike\.com$/i.test(parsed.hostname)) {
+        return (
+          /^(?:\/stat\/(?:track|site)|\/metrics\/g\/collect)/i.test(parsed.pathname) ||
+          /\/wrikeTracker\.js$/i.test(parsed.pathname)
+        );
+      }
+      return false;
     } catch {
       return false;
     }

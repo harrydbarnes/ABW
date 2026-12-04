@@ -310,6 +310,8 @@
   border-radius: 9px;
   padding: 9px 13px;
   margin: 2px 0;
+  content-visibility: auto;
+  contain-intrinsic-size: 76px;
 }
 
 .file-row:hover {
