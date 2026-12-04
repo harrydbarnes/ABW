@@ -704,4 +704,16 @@ test('injected Wrike performance guards block only configured trackers, add prec
   assert.match(source, /abwClearBootThemeTint/);
 });
 
+test('deep links force web redirect and prevent open.htm from closing ABW tab webviews', () => {
+  const native = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  const fnStart = native.indexOf('fn parse_wrike_deep_link(');
+  const fnEnd = native.indexOf('#[tauri::command]', fnStart);
+  assert.ok(fnStart >= 0 && fnEnd > fnStart);
+  const deepLinkFn = native.slice(fnStart, fnEnd);
+  assert.match(deepLinkFn, /parsed\.path\(\)\s*==\s*"\/open\.htm"/);
+  assert.match(deepLinkFn, /append_pair\("forceweb",\s*"true"\)/);
+
+  assert.match(source, /if \(isLikelyOpenInterstitialPage\(\)\)\s*\{\s*try\s*\{\s*window\.close = \(\) => \{\};/);
+});
+
 

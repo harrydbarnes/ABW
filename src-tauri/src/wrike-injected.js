@@ -1965,6 +1965,11 @@
     let openHtmTimer = 0;
     let openHtmStopTimer = 0;
     if (abwIsTopFrame) {
+      if (isLikelyOpenInterstitialPage()) {
+        try {
+          window.close = () => {};
+        } catch {}
+      }
       if (isLikelyOpenInterstitialPage() && !clickBrowserLink()) {
         openHtmObserver = new MutationObserver(() => {
           if (clickBrowserLink()) {

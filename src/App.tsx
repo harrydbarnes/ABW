@@ -697,11 +697,12 @@ export function App() {
   useEffect(() => {
     let cancelled = false;
     const openIncomingTab = (url: string) => {
+      const resolvedUrl = preferredWrikeUrl(url);
       const pending = pendingStartupLinksRef.current;
       if (pending) {
-        pending.push(url);
+        pending.push(resolvedUrl);
       } else {
-        void addWrikeTab(url);
+        void addWrikeTab(resolvedUrl);
       }
     };
     const refresh = () => {

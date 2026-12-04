@@ -1211,10 +1211,16 @@ fn parse_wrike_deep_link(raw: &str) -> Option<String> {
         }
         _ => trimmed.to_owned(),
     };
-    let parsed = Url::parse(&normalized).ok()?;
-    (is_https_wrike_url(&parsed)
-        && (parsed.path() == "/open.htm" || parsed.path().ends_with("/workspace.htm")))
-    .then(|| parsed.to_string())
+    let mut parsed = Url::parse(&normalized).ok()?;
+    if !is_https_wrike_url(&parsed)
+        || (parsed.path() != "/open.htm" && !parsed.path().ends_with("/workspace.htm"))
+    {
+        return None;
+    }
+    if parsed.path() == "/open.htm" && !parsed.query_pairs().any(|(key, _)| key == "forceweb") {
+        parsed.query_pairs_mut().append_pair("forceweb", "true");
+    }
+    Some(parsed.to_string())
 }
 
 #[tauri::command]
