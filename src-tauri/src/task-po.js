@@ -273,12 +273,17 @@
 
   function clampElementMaxWidth(el, maxWidth) {
     if (!el) return;
+    const next = maxWidth + 'px';
+    if (el.style.maxWidth === next && el.style.boxSizing === 'border-box') {
+      if (!reservedTitleEls.includes(el)) reservedTitleEls.push(el);
+      return;
+    }
     if (el.dataset && el.dataset.abwPrevMaxWidth === undefined) {
       el.dataset.abwPrevMaxWidth = el.style.maxWidth || '';
       el.dataset.abwPrevBoxSizing = el.style.boxSizing || '';
     }
     el.style.boxSizing = 'border-box';
-    el.style.maxWidth = maxWidth + 'px';
+    el.style.maxWidth = next;
     if (!reservedTitleEls.includes(el)) reservedTitleEls.push(el);
   }
 
@@ -289,11 +294,10 @@
       return;
     }
     const titleRect = titleEl.getBoundingClientRect();
-    const maxWidth = Math.max(120, Math.floor(rightLimit - titleRect.left));
     const parent = parentAcrossShadow(titleEl);
     const parentRect = parent?.getBoundingClientRect?.();
     const targets = [titleEl];
-    if (parent && parent !== activePanel && parentRect && parentRect.right > rightLimit && parentRect.height < 140) {
+    if (parent && parent !== activePanel && parentRect && parentRect.height < 140) {
       targets.push(parent);
     }
     for (const prev of reservedTitleEls) {
@@ -302,11 +306,9 @@
         break;
       }
     }
-    if (titleRect.right > rightLimit || (parentRect && parentRect.right > rightLimit)) {
-      clampElementMaxWidth(titleEl, maxWidth);
-      if (targets.length > 1 && parentRect) {
-        clampElementMaxWidth(parent, Math.max(120, Math.floor(rightLimit - parentRect.left)));
-      }
+    clampElementMaxWidth(titleEl, Math.max(120, Math.floor(rightLimit - titleRect.left)));
+    if (targets.length > 1 && parentRect) {
+      clampElementMaxWidth(parent, Math.max(120, Math.floor(rightLimit - parentRect.left)));
     }
   }
 
