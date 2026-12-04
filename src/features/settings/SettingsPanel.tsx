@@ -240,27 +240,43 @@ export default memo(function SettingsPanel({
     "The first URL is the new tab default. All URLs open together on launch.",
     ...settings.startupTabUrls,
   );
-  const showAbwPrefsHeader = matchesSearch(
+  const showStartupWindowHeader = matchesSearch(
     query,
-    "ABW preferences",
-    "Control how ABW launches, behaves in the background, and opens tabs.",
+    "Startup & Window",
+    "Control how ABW launches, opens startup tabs, and behaves when closing.",
   );
-  const showAbwPrefsSection =
-    showAbwPrefsHeader ||
+  const showStartupWindowSection =
+    showStartupWindowHeader ||
     showLaunchWrike ||
     showLaunchSplash ||
     showSystemStartup ||
     showStartMinimized ||
     showCloseToTray ||
-    showSuspendOnTrayHide ||
     showConfirmClose ||
+    showStartupTabs;
+
+  const showWrikeBehaviorHeader = matchesSearch(
+    query,
+    "Wrike Behavior",
+    "Choose how links, menus, and file attachments open inside Wrike tabs.",
+  );
+  const showWrikeBehaviorSection =
+    showWrikeBehaviorHeader ||
     showExternalLinks ||
     showCustomContextMenu ||
-    showNativeImageViewer ||
+    showNativeImageViewer;
+
+  const showPerformanceHeader = matchesSearch(
+    query,
+    "Performance & Memory",
+    "Control tracker blocking and background tab suspension to keep ABW fast and lean.",
+  );
+  const showPerformanceSection =
+    showPerformanceHeader ||
     showBlockWrikeTrackers ||
+    showSuspendOnTrayHide ||
     showSuspendInactiveTabs ||
-    showSuspendSelectedTab ||
-    showStartupTabs;
+    showSuspendSelectedTab;
 
   const showDownloadNotifications = matchesSearch(
     query,
@@ -360,7 +376,9 @@ export default memo(function SettingsPanel({
 
   const hasAnyMatches =
     showUpdatesSection ||
-    showAbwPrefsSection ||
+    showStartupWindowSection ||
+    showWrikeBehaviorSection ||
+    showPerformanceSection ||
     showNotificationsSection ||
     showFileManagementSection ||
     showThemeSection ||
@@ -418,13 +436,13 @@ export default memo(function SettingsPanel({
         />
       </AnimatedSettingItem>
 
-      <AnimatedSettingItem className="setting-section-item" visible={showAbwPrefsSection}>
+      <AnimatedSettingItem className="setting-section-item" visible={showStartupWindowSection}>
         <div className="setting-group">
           <div className="setting-group-header">
-            <h2><HighlightText query={query} text="ABW preferences" /></h2>
-            <p><HighlightText query={query} text="Control how ABW launches, behaves in the background, and opens tabs." /></p>
+            <h2><HighlightText query={query} text="Startup & Window" /></h2>
+            <p><HighlightText query={query} text="Control how ABW launches, opens startup tabs, and behaves when closing." /></p>
           </div>
-          <AnimatedSettingItem visible={showLaunchWrike || showAbwPrefsHeader}>
+          <AnimatedSettingItem visible={showLaunchWrike || showStartupWindowHeader}>
             <SettingToggle
               checked={settings.launchWrikeOnStart}
               description="Open your startup tabs whenever ABW starts. You can still reopen the previous session from the launch toast."
@@ -433,7 +451,7 @@ export default memo(function SettingsPanel({
               query={query}
             />
           </AnimatedSettingItem>
-          <AnimatedSettingItem visible={showLaunchSplash || showAbwPrefsHeader}>
+          <AnimatedSettingItem visible={showLaunchSplash || showStartupWindowHeader}>
             <SettingToggle
               checked={settings.showLaunchSplash}
               description="Play the ABW startup splash animation when opening the app. Turn off to open your workspace immediately."
@@ -442,7 +460,7 @@ export default memo(function SettingsPanel({
               query={query}
             />
           </AnimatedSettingItem>
-          <AnimatedSettingItem visible={showSystemStartup || showAbwPrefsHeader}>
+          <AnimatedSettingItem visible={showSystemStartup || showStartupWindowHeader}>
             <SettingToggle
               checked={settings.openAbwAtSystemStartup}
               description="Start ABW automatically when you sign in to Windows."
@@ -451,7 +469,7 @@ export default memo(function SettingsPanel({
               query={query}
             />
           </AnimatedSettingItem>
-          <AnimatedSettingItem visible={showStartMinimized || showAbwPrefsHeader}>
+          <AnimatedSettingItem visible={showStartMinimized || showStartupWindowHeader}>
             <SettingToggle
               checked={settings.startMinimizedToTray}
               description="Launch ABW quietly in the Windows notification area when opened at system startup."
@@ -460,7 +478,7 @@ export default memo(function SettingsPanel({
               query={query}
             />
           </AnimatedSettingItem>
-          <AnimatedSettingItem visible={showCloseToTray || showAbwPrefsHeader}>
+          <AnimatedSettingItem visible={showCloseToTray || showStartupWindowHeader}>
             <SettingToggle
               checked={settings.closeToNotificationArea}
               description="Keep ABW running in the notification area when its window is closed so it can reopen quickly. This uses more memory."
@@ -469,16 +487,7 @@ export default memo(function SettingsPanel({
               query={query}
             />
           </AnimatedSettingItem>
-          <AnimatedSettingItem visible={showSuspendOnTrayHide || showAbwPrefsHeader}>
-            <SettingToggle
-              checked={settings.closeToNotificationArea && settings.suspendTabsOnTrayHide}
-              description="Suspend Wrike tabs when ABW hides to the notification area to reclaim WebView2 memory while minimized."
-              label="Suspend tabs when minimized to notification area"
-              onChange={(suspendTabsOnTrayHide) => onChange({ ...settings, suspendTabsOnTrayHide })}
-              query={query}
-            />
-          </AnimatedSettingItem>
-          <AnimatedSettingItem visible={showConfirmClose || showAbwPrefsHeader}>
+          <AnimatedSettingItem visible={showConfirmClose || showStartupWindowHeader}>
             <SettingToggle
               checked={settings.confirmBeforeClosingTabs}
               description="Ask before quitting when more than one Wrike tab is open. Applies when quitting directly or when Close to notification area is off."
@@ -487,7 +496,23 @@ export default memo(function SettingsPanel({
               query={query}
             />
           </AnimatedSettingItem>
-          <AnimatedSettingItem visible={showExternalLinks || showAbwPrefsHeader}>
+          <AnimatedSettingItem visible={showStartupTabs || showStartupWindowHeader}>
+            <StartupTabsSettings
+              onChange={(startupTabUrls) => onChange({ ...settings, startupTabUrls })}
+              query={query}
+              urls={settings.startupTabUrls}
+            />
+          </AnimatedSettingItem>
+        </div>
+      </AnimatedSettingItem>
+
+      <AnimatedSettingItem className="setting-section-item" visible={showWrikeBehaviorSection}>
+        <div className="setting-group">
+          <div className="setting-group-header">
+            <h2><HighlightText query={query} text="Wrike Behavior" /></h2>
+            <p><HighlightText query={query} text="Choose how links, menus, and file attachments open inside Wrike tabs." /></p>
+          </div>
+          <AnimatedSettingItem visible={showExternalLinks || showWrikeBehaviorHeader}>
             <SettingToggle
               checked={settings.openExternalLinksInBrowser}
               description="Open non-Wrike links in your default Windows browser instead of opening them inside ABW."
@@ -498,7 +523,7 @@ export default memo(function SettingsPanel({
               query={query}
             />
           </AnimatedSettingItem>
-          <AnimatedSettingItem visible={showCustomContextMenu || showAbwPrefsHeader}>
+          <AnimatedSettingItem visible={showCustomContextMenu || showWrikeBehaviorHeader}>
             <SettingToggle
               checked={settings.customContextMenu}
               description="Show ABW's custom right-click menu in Wrike with Open in new tab and Share shortcuts. Turn off to use the default browser menu."
@@ -507,7 +532,7 @@ export default memo(function SettingsPanel({
               query={query}
             />
           </AnimatedSettingItem>
-          <AnimatedSettingItem visible={showNativeImageViewer || showAbwPrefsHeader}>
+          <AnimatedSettingItem visible={showNativeImageViewer || showWrikeBehaviorHeader}>
             <SettingToggle
               checked={settings.useNativeWrikeImageViewer}
               description="Open image and PDF attachments in Wrike's built-in viewer instead of downloading them into ABW's file preview."
@@ -518,7 +543,16 @@ export default memo(function SettingsPanel({
               query={query}
             />
           </AnimatedSettingItem>
-          <AnimatedSettingItem visible={showBlockWrikeTrackers || showAbwPrefsHeader}>
+        </div>
+      </AnimatedSettingItem>
+
+      <AnimatedSettingItem className="setting-section-item" visible={showPerformanceSection}>
+        <div className="setting-group">
+          <div className="setting-group-header">
+            <h2><HighlightText query={query} text="Performance & Memory" /></h2>
+            <p><HighlightText query={query} text="Control tracker blocking and background tab suspension to keep ABW fast and lean." /></p>
+          </div>
+          <AnimatedSettingItem visible={showBlockWrikeTrackers || showPerformanceHeader}>
             <SettingToggle
               checked={settings.blockWrikeTrackers}
               description="Block third-party Google Tag Manager, Google Ads, and Amplitude requests inside Wrike tabs for faster loading. Reload open tabs to apply to scripts already loaded."
@@ -527,7 +561,16 @@ export default memo(function SettingsPanel({
               query={query}
             />
           </AnimatedSettingItem>
-          <AnimatedSettingItem visible={showSuspendInactiveTabs || showAbwPrefsHeader}>
+          <AnimatedSettingItem visible={showSuspendOnTrayHide || showPerformanceHeader}>
+            <SettingToggle
+              checked={settings.closeToNotificationArea && settings.suspendTabsOnTrayHide}
+              description="Suspend Wrike tabs when ABW hides to the notification area to reclaim WebView2 memory while minimized."
+              label="Suspend tabs when minimized to notification area"
+              onChange={(suspendTabsOnTrayHide) => onChange({ ...settings, suspendTabsOnTrayHide })}
+              query={query}
+            />
+          </AnimatedSettingItem>
+          <AnimatedSettingItem visible={showSuspendInactiveTabs || showPerformanceHeader}>
             <label className="setting">
               <span>
                 <strong>
@@ -559,20 +602,13 @@ export default memo(function SettingsPanel({
               </select>
             </label>
           </AnimatedSettingItem>
-          <AnimatedSettingItem visible={showSuspendSelectedTab || showAbwPrefsHeader}>
+          <AnimatedSettingItem visible={showSuspendSelectedTab || showPerformanceHeader}>
             <SettingToggle
               checked={settings.suspendSelectedTabOnLocalScreens}
               label="Suspend Wrike while using Files or Finance"
               description="Apply the background tab timeout to the selected Wrike tab while Files or Finance is open. Wrike activity in that tab pauses until you return."
               onChange={(suspendSelectedTabOnLocalScreens) => onChange({ ...settings, suspendSelectedTabOnLocalScreens })}
               query={query}
-            />
-          </AnimatedSettingItem>
-          <AnimatedSettingItem visible={showStartupTabs || showAbwPrefsHeader}>
-            <StartupTabsSettings
-              onChange={(startupTabUrls) => onChange({ ...settings, startupTabUrls })}
-              query={query}
-              urls={settings.startupTabUrls}
             />
           </AnimatedSettingItem>
         </div>
