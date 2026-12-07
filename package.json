@@ -10,6 +10,7 @@
     "dependencies:report": "node scripts/dependency-report.mjs",
     "release:prepare": "node scripts/release-version.mjs",
     "release:check": "node scripts/release-version.mjs --check",
+    "release:preflight": "npm run typecheck && npm run build && npm run release:check && npm run test:smoke && npm audit --audit-level=moderate && cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check && cargo audit --file src-tauri/Cargo.lock",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri"

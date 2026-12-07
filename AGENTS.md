@@ -28,15 +28,13 @@ Internal engineering notes for coding agents working on ABW (a Tauri 2 + React/V
 
 ## Verification
 
-Run these from the repo root:
+Run the full CI quality preflight from the repo root before committing or tagging a release:
 
 ```bash
-npm run typecheck
-npm run build
-npm run release:check
-npm run test:smoke
-cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+npm run release:preflight
 ```
+
+(`release:preflight` runs `typecheck`, `build`, `release:check`, `test:smoke`, `npm audit --audit-level=moderate`, `cargo fmt --check`, and `cargo audit --file src-tauri/Cargo.lock`.)
 
 - **Windows / full Tauri environment**:
   ```bash
