@@ -382,6 +382,7 @@ export function App() {
     (storageWarning ? TOP_BANNER_HEIGHT : 0);
   const topBannerInsetRef = useRef(topBannerInset);
   topBannerInsetRef.current = topBannerInset;
+  const screenGenerationRef = useRef(0);
   const wrikeRegionalHostRef = useRef<string | null>(null);
   if (wrikeRegionalHostRef.current === null) {
     try {
@@ -1481,6 +1482,7 @@ export function App() {
   }
 
   async function showWrikeSplit(nextSplit: WrikeSplit, focusTabId: string) {
+    const gen = ++screenGenerationRef.current;
     syncWrikeSplitRef(nextSplit);
     syncActiveWrikeTabId(focusTabId);
     setScreen("wrike");
@@ -1516,6 +1518,10 @@ export function App() {
       wrikeSplitRatioRef.current,
     ).catch(() => undefined);
     await hideOnlyVisibleWrikeTabs(visibleIds);
+    if (screenGenerationRef.current !== gen) {
+      await hideOnlyVisibleWrikeTabs([]).catch(() => undefined);
+      return;
+    }
     await focusWrikeTab(focusTabId).catch(() => undefined);
   }
 
@@ -1840,6 +1846,7 @@ export function App() {
   }
 
   async function showWrike(tabId = activeWrikeTabId) {
+    const gen = ++screenGenerationRef.current;
     const tabs = wrikeTabsRef.current;
     const tab = tabs.find((candidate) => candidate.id === tabId);
     const split = wrikeSplitRef.current;
@@ -1852,13 +1859,14 @@ export function App() {
         return;
       }
       syncActiveWrikeTabId(tabId);
+      setScreen("wrike");
       await focusWrikeTab(tabId);
       await hideOnlyVisibleWrikeTabs([split.leftTabId, split.rightTabId]);
-      setScreen("wrike");
       return;
     }
     syncWrikeSplitRef(null);
     syncActiveWrikeTabId(tabId);
+    setScreen("wrike");
     const needsInit = !initializedTabIdsRef.current.has(tabId);
     const launchUrl =
       tab?.mode === "readOnly"
@@ -1883,14 +1891,18 @@ export function App() {
     initializedTabIdsRef.current.add(tabId);
     visibleWrikeTabIdsRef.current.add(tabId);
     tabLastActiveAtRef.current.set(tabId, Date.now());
-    setScreen("wrike");
+    if (screenGenerationRef.current !== gen) {
+      await hideOnlyVisibleWrikeTabs([]).catch(() => undefined);
+    }
   }
 
   async function showWrikeHome() {
+    const gen = ++screenGenerationRef.current;
     const tabId = activeWrikeTabId;
     setIsTopbarActionsMenuOpen(false);
     syncWrikeSplitRef(null);
     syncActiveWrikeTabId(tabId);
+    setScreen("wrike");
     setWrikeTabs((current) =>
       current.map((tab) => (tab.id === tabId ? { ...tab, mode: "standard" } : tab)),
     );
@@ -1904,10 +1916,13 @@ export function App() {
     visibleWrikeTabIdsRef.current.add(tabId);
     tabLastActiveAtRef.current.set(tabId, Date.now());
     await hideOnlyVisibleWrikeTabs([tabId]);
-    setScreen("wrike");
+    if (screenGenerationRef.current !== gen) {
+      await hideOnlyVisibleWrikeTabs([]).catch(() => undefined);
+    }
   }
 
   async function showLocalScreen(next: Exclude<Screen, "wrike">) {
+    const gen = ++screenGenerationRef.current;
     setIsTopbarActionsMenuOpen(false);
     setTicketModal(null);
     setPreviewFromWrike(false);
@@ -1916,7 +1931,9 @@ export function App() {
     }
     setScreen(next);
     await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
-    await hideOnlyVisibleWrikeTabs([]);
+    if (screenGenerationRef.current === gen) {
+      await hideOnlyVisibleWrikeTabs([]);
+    }
   }
 
   async function openRecordSourceTask(record: DownloadRecord) {
