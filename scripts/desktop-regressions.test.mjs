@@ -716,4 +716,137 @@ test('deep links force web redirect and prevent open.htm from closing ABW tab we
   assert.match(source, /if \(isLikelyOpenInterstitialPage\(\)\)\s*\{\s*try\s*\{\s*window\.close = \(\) => \{\};/);
 });
 
+test('wake recovery resumes visible WebViews, installs ProcessFailed recovery, and restores corner radius', () => {
+  const native = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  assert.match(native, /fn wake_wrike_tab\(/);
+  assert.match(native, /fn wake_visible_wrike_tabs\(/);
+  assert.match(native, /WindowEvent::Focused\(true\) if label == "main" => \{\s*wake_visible_wrike_tabs\(app\);/);
+  assert.match(native, /NotifyParentWindowPositionChanged\(\)/);
+  assert.match(native, /ProcessFailedEventHandler::create/);
+  assert.match(native, /window\.__abwOnWrikeWake\?\.\(\)/);
+
+  assert.match(source, /window\.__abwOnWrikeWake = \(\) =>/);
+  assert.match(source, /window\.addEventListener\("pageshow",\s*handleVisibilityTaskSync\)/);
+  assert.match(source, /handleVisibilityTaskSync = \(\) => \{\s*if \(!document\.hidden\) \{\s*abwScheduleTaskAndInbox\(80\);\s*abwScheduleCornerSync\(\);\s*abwScheduleThemeDetect\(120\);/);
+  assert.match(source, /!document\.getElementById\("abw-wrike-corner"\)\s*\)\s*\{\s*abwScheduleCornerSync\(\);/);
+});
+
+test('task-po adds a "To Me" button with "To You!" tooltip next to Assignee and assigns within team', () => {
+  const po = readFileSync(new URL('../src-tauri/src/task-po.js', import.meta.url), 'utf8');
+  assert.match(po, /toMeButton\.textContent = 'To Me'/);
+  assert.match(po, /toMeButton\.title = 'To You!'/);
+  assert.match(po, /findCustomFieldRow\(panel,\s*'Assigned within the team'\)/);
+
+  const shadowFns = po.slice(po.indexOf('  function parentAcrossShadow(node)'), po.indexOf('  function syncPrismaLink('));
+  const assigneeFnStart = po.indexOf('  function cleanPersonName(raw)');
+  const assigneeFnEnd = po.indexOf('  function waitForCondition(', assigneeFnStart);
+  assert.ok(assigneeFnStart >= 0 && assigneeFnEnd > assigneeFnStart);
+  const helpersSource = po.slice(assigneeFnStart, assigneeFnEnd);
+
+  function makeEl({ tag = 'div', text = '', attrs = {}, rect = { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }, children = [] } = {}) {
+    const el = {
+      tagName: tag.toUpperCase(),
+      textContent: text,
+      innerText: text,
+      value: attrs.value ?? '',
+      type: attrs.type ?? '',
+      parentElement: null,
+      children,
+      style: {},
+      shadowRoot: null,
+      getRootNode: () => el,
+      getAttribute: (k) => attrs[k] ?? null,
+      setAttribute: (k, v) => { attrs[k] = v; },
+      matches: (sel) => {
+        if (sel.includes('button') && (tag === 'button' || attrs.role === 'button')) return true;
+        if (sel.includes('input') && tag === 'input') return true;
+        return false;
+      },
+      contains: (other) => other === el || children.some((c) => c.contains(other)),
+      getBoundingClientRect: () => rect,
+      remove: () => { el.parentElement = null; },
+      querySelector: () => null,
+      querySelectorAll: (sel) => {
+        const all = [];
+        const walk = (cur) => {
+          for (const ch of cur.children) {
+            all.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        if (sel === '*') return all;
+        return all.filter((n) => {
+          if (sel.includes('button') && (n.tagName === 'BUTTON' || n.getAttribute('role') === 'button')) return true;
+          if (sel.includes('input') && n.tagName === 'INPUT') return true;
+          if (sel.includes('[role="listbox"]') && n.getAttribute('role') === 'listbox') return true;
+          if (sel.includes('[role="option"]') && n.getAttribute('role') === 'option') return true;
+          if (sel.includes('[aria-label]') && n.getAttribute('aria-label')) return true;
+          return false;
+        });
+      },
+    };
+    for (const ch of children) ch.parentElement = el;
+    return el;
+  }
+
+  const labelEl = makeEl({ tag: 'div', text: 'Assignee', rect: { top: 120, left: 320, right: 380, bottom: 136, width: 60, height: 16 } });
+  const nameEl = makeEl({ tag: 'span', text: 'Harry Barnes', rect: { top: 140, left: 344, right: 440, bottom: 158, width: 96, height: 18 } });
+  const assigneeCard = makeEl({
+    tag: 'div',
+    text: 'Assignee\nHarry Barnes',
+    rect: { top: 114, left: 312, right: 540, bottom: 164, width: 228, height: 50 },
+    children: [labelEl, nameEl],
+  });
+  const fieldLabel = makeEl({ tag: 'div', text: 'Assigned within the team', rect: { top: 320, left: 260, right: 420, bottom: 342, width: 160, height: 22 } });
+  const fieldEmpty = makeEl({ tag: 'button', text: 'Empty', rect: { top: 318, left: 450, right: 700, bottom: 344, width: 250, height: 26 } });
+  const fieldRow = makeEl({
+    tag: 'div',
+    text: 'Assigned within the team Empty',
+    rect: { top: 316, left: 256, right: 710, bottom: 348, width: 454, height: 32 },
+    children: [fieldLabel, fieldEmpty],
+  });
+  const panel = makeEl({
+    tag: 'div',
+    rect: { top: 40, left: 240, right: 900, bottom: 800, width: 660, height: 760 },
+    children: [assigneeCard, fieldRow],
+  });
+  const userOption = makeEl({ tag: 'div', attrs: { role: 'option' }, text: 'Harry Barnes', rect: { top: 360, left: 450, right: 680, bottom: 390, width: 230, height: 30 } });
+  const overlay = makeEl({
+    tag: 'div',
+    attrs: { role: 'listbox' },
+    rect: { top: 350, left: 445, right: 690, bottom: 440, width: 245, height: 90 },
+    children: [userOption],
+  });
+  const docBody = makeEl({ tag: 'body', children: [panel, overlay] });
+  const toMeButton = makeEl({ tag: 'button', text: 'To Me', rect: { top: 0, left: 0, right: 46, bottom: 18, width: 46, height: 18 } });
+  const host = { append: (el) => { el.parentElement = host; } };
+
+  const helpers = new Function('document', 'location', 'localStorage', 'sessionStorage', 'innerWidth', 'toMeButton', `
+    let toMeResetTimer = 0;
+    let cachedAssigneeSection = null;
+    ${shadowFns}
+    ${helpersSource}
+    return { resolveCurrentUserName, syncAssignToMe, findCustomFieldRow, findMatchingUserOption };
+  `)(
+    { body: docBody, querySelector: () => null, activeElement: null },
+    { hostname: 'app-eu.wrike.com' },
+    { length: 0, getItem: () => null, setItem: () => {} },
+    { length: 0, getItem: () => null },
+    1200,
+    toMeButton,
+  );
+
+  helpers.syncAssignToMe(panel, null, host);
+  assert.equal(toMeButton.parentElement, host);
+  assert.equal(toMeButton.style.top, '119px');
+  assert.equal(toMeButton.style.left, '488px');
+  const resolved = helpers.resolveCurrentUserName(panel, assigneeCard);
+  assert.equal(resolved, 'Harry Barnes');
+  const foundField = helpers.findCustomFieldRow(panel, 'Assigned within the team');
+  assert.equal(foundField.row, fieldRow);
+  const foundOption = helpers.findMatchingUserOption('Harry Barnes', fieldRow);
+  assert.equal(foundOption, userOption);
+});
+
 

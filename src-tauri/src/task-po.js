@@ -25,6 +25,30 @@
       box-shadow: 0 3px 10px rgba(16, 29, 53, .12);
     }
     .abw-open-prisma:active { transform: translateY(0); box-shadow: none; }
+    .abw-to-me-btn {
+      position: fixed;
+      z-index: 2147483644;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+      padding: 1px 7px;
+      border: 1px solid #c3ccd9;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, .94);
+      color: #2f3b52;
+      font: 500 11px/1.3 system-ui;
+      cursor: pointer;
+      transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
+    }
+    .abw-to-me-btn:hover {
+      transform: translateY(-1px);
+      background: #f3f6fc;
+      border-color: #7d95c4;
+      box-shadow: 0 2px 8px rgba(16, 29, 53, .12);
+    }
+    .abw-to-me-btn:active { transform: translateY(0); box-shadow: none; }
+    .abw-to-me-btn[aria-busy="true"] { opacity: .82; cursor: wait; }
     .abw-copy-toast {
       position: fixed;
       z-index: 2147483646;
@@ -97,8 +121,8 @@
     }
     @keyframes abw-po-check-spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) {
-      .abw-open-prisma, .abw-check-po-btn, .abw-copy-toast { transition: none; }
-      .abw-open-prisma:hover, .abw-check-po-btn:hover { transform: none; }
+      .abw-open-prisma, .abw-to-me-btn, .abw-check-po-btn, .abw-copy-toast { transition: none; }
+      .abw-open-prisma:hover, .abw-to-me-btn:hover, .abw-check-po-btn:hover { transform: none; }
       .abw-check-po-btn[aria-busy="true"]::before { animation: none; }
     }
   `;
@@ -353,7 +377,9 @@
       nextPanel.removeEventListener('input', onPanelFieldChange, true);
       nextPanel.removeEventListener('change', onPanelFieldChange, true);
       nextPanel.removeEventListener('click', onPanelTitleClick, true);
+      nextPanel.removeEventListener('scroll', scheduleToMePosition, true);
     };
+    nextPanel.addEventListener('scroll', scheduleToMePosition, true);
   }
   const prismaButton = document.createElement('a');
   prismaButton.className = 'abw-open-prisma';
@@ -361,6 +387,23 @@
   prismaButton.target = '_blank';
   prismaButton.rel = 'noopener noreferrer';
   prismaButton.addEventListener('click', event => event.stopPropagation());
+  const toMeButton = document.createElement('button');
+  toMeButton.type = 'button';
+  toMeButton.className = 'abw-to-me-btn';
+  toMeButton.textContent = 'To Me';
+  toMeButton.title = 'To You!';
+  toMeButton.setAttribute('aria-label', 'To You!');
+  for (const evt of ['pointerdown', 'mousedown']) {
+    toMeButton.addEventListener(evt, event => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+  }
+  toMeButton.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    void handleAssignToMeClick();
+  });
 
   function parentAcrossShadow(node) {
     if (!node) return null;
@@ -475,10 +518,11 @@
       }
       bindCachedPanel(anchor, panel);
     }
-    if (!anchor) {bindCachedPanel(null, null); button.remove(); prismaButton.remove(); syncTaskTitle(null); lastBooking = ''; clearPending(true); pendingManualCheck = undefined; expandedMoreFor = ''; lastPanelEl = null; lastPanelFingerprint = ''; lastValues = null; return;}
+    if (!anchor) {bindCachedPanel(null, null); button.remove(); prismaButton.remove(); toMeButton.remove(); syncTaskTitle(null); lastBooking = ''; clearPending(true); pendingManualCheck = undefined; expandedMoreFor = ''; lastPanelEl = null; lastPanelFingerprint = ''; lastValues = null; return;}
     syncTaskTitle(panel);
     const host = anchor.closest('dialog:modal') || document.body;
     syncPrismaLink(panel, anchor, host);
+    syncAssignToMe(panel, anchor, host);
     const r = anchor.getBoundingClientRect();
     button.style.zIndex = '2147483645';
     button.style.top = (r.bottom + 8) + 'px';
@@ -598,6 +642,390 @@
         sync();
       });
     }, 180);
+  }
+  let toMePosRaf = 0;
+  let cachedAssigneeSection = null;
+  let toMeResetTimer = 0;
+  let assignToMeRunId = 0;
+  function scheduleToMePosition() {
+    if (toMePosRaf || !panel || !cachedAnchor) return;
+    toMePosRaf = requestAnimationFrame(() => {
+      toMePosRaf = 0;
+      if (!panel || !cachedAnchor) return;
+      const host = cachedAnchor.closest('dialog:modal') || document.body;
+      syncAssignToMe(panel, cachedAnchor, host);
+    });
+  }
+  function setToMeFeedback(label, color = '#2f3b52', busy = false, restoreAfterMs = 0) {
+    clearTimeout(toMeResetTimer);
+    toMeButton.textContent = label;
+    toMeButton.style.color = color;
+    toMeButton.title = 'To You!';
+    if (busy) toMeButton.setAttribute('aria-busy', 'true');
+    else toMeButton.removeAttribute('aria-busy');
+    if (restoreAfterMs > 0) {
+      toMeResetTimer = setTimeout(() => {
+        toMeButton.textContent = 'To Me';
+        toMeButton.style.color = '#2f3b52';
+        toMeButton.removeAttribute('aria-busy');
+      }, restoreAfterMs);
+    }
+  }
+  function cleanPersonName(raw) {
+    const cleaned = String(raw || '')
+      .replace(/^(?:open|view|my)\s+(?:profile|account)\s*(?:for|:|-)?\s*/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned || cleaned.length < 3 || cleaned.length > 80) return '';
+    if (/^(?:empty|unassigned|none|assignee|assignees|me|you|profile|account|settings|wrike|help|home|inbox|search|notifications|more fields|show more fields|automation|copilot|close|copy|link|date|status)$/i.test(cleaned)) {
+      return '';
+    }
+    if (/^[A-Z0-9]{1,3}$/.test(cleaned) || /^\d/.test(cleaned)) return '';
+    return /\p{L}/u.test(cleaned) ? cleaned : '';
+  }
+  function findAssigneeSection(activePanel) {
+    if (!activePanel) return null;
+    const isCardBox = el => {
+      const rect = el.getBoundingClientRect?.();
+      return rect && rect.width >= 90 && rect.width <= 460 && rect.height >= 34 && rect.height <= 135;
+    };
+    const labelNodes = queryAllDeep(activePanel, '*').filter(el => {
+      if (el === toMeButton || toMeButton.contains?.(el)) return false;
+      const rect = el.getBoundingClientRect?.();
+      if (!rect || rect.width <= 0 || rect.height <= 0 || rect.height > 32) return false;
+      const text = String(el.textContent || '').trim();
+      return /^assignees?$/i.test(text);
+    });
+    for (const labelEl of labelNodes) {
+      let bestCard = null;
+      for (let cur = parentAcrossShadow(labelEl), depth = 0; cur && cur !== activePanel && depth < 8; cur = parentAcrossShadow(cur), depth++) {
+        if (!isCardBox(cur)) continue;
+        const txt = String(cur.textContent || '');
+        if (/\bstatus\b/i.test(txt) && /\bdate\b/i.test(txt)) break;
+        bestCard = cur;
+      }
+      if (bestCard) return bestCard;
+    }
+    const attrNodes = queryAllDeep(
+      activePanel,
+      '[data-application*="assignee" i], [data-test-id*="assignee" i], [data-testid*="assignee" i], [aria-label*="assignee" i]'
+    );
+    for (const node of attrNodes) {
+      if (isCardBox(node)) return node;
+      for (let cur = parentAcrossShadow(node), depth = 0; cur && cur !== activePanel && depth < 4; cur = parentAcrossShadow(cur), depth++) {
+        if (isCardBox(cur)) return cur;
+      }
+    }
+    return null;
+  }
+  function extractNameFromAssigneeSection(section) {
+    if (!section) return '';
+    const seen = new Set();
+    const candidates = [];
+    const addCandidate = raw => {
+      const parsed = cleanPersonName(raw);
+      if (!parsed || seen.has(parsed.toLowerCase())) return;
+      seen.add(parsed.toLowerCase());
+      candidates.push(parsed);
+    };
+    for (const el of queryAllDeep(section, 'img[alt], [aria-label], [title]')) {
+      addCandidate(el.getAttribute('alt') || el.getAttribute('aria-label') || el.getAttribute('title'));
+    }
+    for (const line of String(section.innerText || section.textContent || '').split(/\n/)) {
+      addCandidate(line);
+    }
+    return candidates.length === 1 ? candidates[0] : (candidates.find(c => /\s/.test(c)) && candidates.length <= 1 ? candidates[0] : '');
+  }
+  function resolveCurrentUserName(activePanel, assigneeSection) {
+    const cacheKey = `abw.wrikeUserName:${location.hostname}`;
+    const selectors = [
+      '[data-application*="profile" i]',
+      '[data-application*="user-menu" i]',
+      '[data-application*="account" i]',
+      '[data-test-id*="profile" i]',
+      '[data-test-id*="user-menu" i]',
+      '[aria-label*="profile" i]',
+      '[aria-label*="account" i]',
+      'wrike-avatar',
+      '[class*="user-menu" i]',
+      '[class*="profile" i]',
+    ].join(', ');
+    for (const el of queryAllDeep(document.body, selectors)) {
+      if (activePanel && activePanel.contains?.(el)) continue;
+      for (const candidate of [
+        el.getAttribute?.('data-user-name'),
+        el.getAttribute?.('aria-label'),
+        el.getAttribute?.('title'),
+        el.querySelector?.('img[alt]')?.getAttribute('alt'),
+      ]) {
+        const parsed = cleanPersonName(candidate);
+        if (parsed && /\s/.test(parsed)) {
+          try { localStorage.setItem(cacheKey, parsed); } catch {}
+          return parsed;
+        }
+      }
+    }
+    try {
+      for (const store of [localStorage, sessionStorage]) {
+        for (let i = 0; i < store.length; i++) {
+          const k = store.key(i) || '';
+          if (!/(?:user|profile|account|contact|me)/i.test(k) || k.startsWith('abw.')) continue;
+          const raw = store.getItem(k) || '';
+          if (!raw || raw.length > 32768 || !raw.includes('{')) continue;
+          try {
+            const parsed = JSON.parse(raw);
+            const full = cleanPersonName(
+              parsed?.fullName ||
+              parsed?.userName ||
+              parsed?.displayName ||
+              (parsed?.firstName && parsed?.lastName ? `${parsed.firstName} ${parsed.lastName}` : '')
+            );
+            if (full && /\s/.test(full)) {
+              try { localStorage.setItem(cacheKey, full); } catch {}
+              return full;
+            }
+          } catch {}
+        }
+      }
+      const cached = cleanPersonName(localStorage.getItem(cacheKey));
+      if (cached) return cached;
+    } catch {}
+    return extractNameFromAssigneeSection(assigneeSection);
+  }
+  function syncAssignToMe(activePanel, close, host) {
+    if (document.querySelector('wrike-proofing-app, proofing-viewer, #abw-preview-loading-overlay')) {
+      toMeButton.remove();
+      cachedAssigneeSection = null;
+      return;
+    }
+    const section = findAssigneeSection(activePanel);
+    cachedAssigneeSection = section;
+    if (!section) {
+      toMeButton.remove();
+      return;
+    }
+    const rect = section.getBoundingClientRect?.();
+    const panelRect = activePanel.getBoundingClientRect?.();
+    if (
+      !rect ||
+      !panelRect ||
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      rect.top < panelRect.top + 28 ||
+      rect.bottom > panelRect.bottom - 4 ||
+      rect.right > innerWidth
+    ) {
+      toMeButton.remove();
+      return;
+    }
+    if (toMeButton.parentElement !== host) host.append(toMeButton);
+    const btnWidth = toMeButton.getBoundingClientRect?.().width || 48;
+    toMeButton.style.top = `${Math.max(4, Math.round(rect.top + 5))}px`;
+    toMeButton.style.left = `${Math.max(4, Math.round(rect.right - btnWidth - 6))}px`;
+  }
+  function findCustomFieldRow(activePanel, targetLabel) {
+    const normalizedTarget = targetLabel.trim().toLowerCase();
+    const allNodes = queryAllDeep(activePanel, '*');
+    const labelEl = allNodes.find(el => {
+      const rect = el.getBoundingClientRect?.();
+      if (!rect || rect.width <= 0 || rect.height <= 0 || rect.height > 48) return false;
+      const text = String(el.textContent || '').replace(/[\s*:]+$/, '').trim().toLowerCase();
+      return text === normalizedTarget;
+    });
+    if (!labelEl) return null;
+    const labelRect = labelEl.getBoundingClientRect();
+    let bestRow = null;
+    for (let cur = parentAcrossShadow(labelEl), depth = 0; cur && cur !== activePanel && depth < 8; cur = parentAcrossShadow(cur), depth++) {
+      const rect = cur.getBoundingClientRect?.();
+      if (!rect || rect.height <= 0 || rect.height > 140) break;
+      if (rect.width >= labelRect.width + 48) {
+        bestRow = cur;
+        if (queryAllDeep(cur, '*').some(n => {
+          if (n === labelEl || n.contains?.(labelEl) || labelEl.contains?.(n)) return false;
+          const nr = n.getBoundingClientRect?.();
+          return nr && nr.width > 12 && nr.height > 10 && nr.left >= labelRect.right - 8;
+        })) {
+          break;
+        }
+      }
+    }
+    return bestRow ? { row: bestRow, labelEl, labelRect } : null;
+  }
+  function expandCollapsedMoreFields(activePanel) {
+    const buttons = queryAllDeep(activePanel, 'button, [role="button"]');
+    const moreBtn = buttons.find(el => {
+      const rect = el.getBoundingClientRect?.();
+      if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+      if (el.getAttribute?.('aria-expanded') === 'true') return false;
+      const label = [
+        el.getAttribute?.('aria-label') || '',
+        el.getAttribute?.('title') || '',
+        el.textContent || '',
+      ].join(' ').trim();
+      return /^(?:show\s+)?more\s+fields$/i.test(label) || /\bmore\s+fields\b/i.test(el.textContent?.trim() || '');
+    });
+    if (!moreBtn) return false;
+    moreBtn.click?.();
+    return true;
+  }
+  function setFieldInputValue(input, value) {
+    input.focus?.();
+    if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
+      const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(input, value);
+      else input.value = value;
+    } else if (input?.isContentEditable) {
+      input.textContent = value;
+    } else {
+      input.value = value;
+    }
+    try {
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: value }));
+    } catch {
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    try {
+      input.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: value.slice(-1) || 'a' }));
+    } catch {}
+  }
+  function deepActiveElement() {
+    let cur = document.activeElement;
+    while (cur?.shadowRoot?.activeElement) cur = cur.shadowRoot.activeElement;
+    return cur;
+  }
+  function findActiveUserPickerInput(fieldRow) {
+    const active = deepActiveElement();
+    const isUsableInput = el => {
+      if (!el) return false;
+      const rect = el.getBoundingClientRect?.();
+      if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+      if (el.matches?.('textarea[aria-label*="title" i]')) return false;
+      return (
+        (el.tagName === 'INPUT' && !/^(?:checkbox|radio|hidden|button|submit)$/i.test(el.type || '')) ||
+        el.tagName === 'TEXTAREA' ||
+        el.isContentEditable ||
+        el.getAttribute?.('role') === 'combobox' ||
+        el.getAttribute?.('role') === 'textbox'
+      );
+    };
+    if (isUsableInput(active)) return active;
+    for (const el of queryAllDeep(fieldRow, 'input, textarea, [contenteditable="true"], [role="combobox"]')) {
+      if (isUsableInput(el)) return el;
+    }
+    for (const overlay of queryAllDeep(document.body, '.cdk-overlay-pane, [role="listbox"], [role="menu"], [role="dialog"], [class*="dropdown" i], [class*="popup" i], [class*="popover" i], [class*="picker" i], [class*="overlay" i], wrike-popover, wrike-popup, wrike-dropdown')) {
+      for (const el of queryAllDeep(overlay, 'input, textarea, [contenteditable="true"], [role="combobox"]')) {
+        if (isUsableInput(el)) return el;
+      }
+    }
+    return null;
+  }
+  function findMatchingUserOption(userName, fieldRow) {
+    const target = userName.trim().toLowerCase();
+    const searchRoots = [
+      ...queryAllDeep(
+        document.body,
+        '.cdk-overlay-pane, .cdk-overlay-container, [role="listbox"], [role="menu"], [class*="dropdown" i], [class*="popup" i], [class*="popover" i], [class*="picker" i], [class*="suggest" i], wrike-popover, wrike-popup, wrike-dropdown'
+      ),
+      fieldRow,
+    ].filter(Boolean);
+    const candidates = [];
+    for (const root of searchRoots) {
+      for (const el of queryAllDeep(root, '[role="option"], [role="menuitem"], [role="listitem"], [role="checkbox"], li, button, [role="button"], [class*="option" i], [class*="item" i], [class*="user" i]')) {
+        if (el === toMeButton || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') continue;
+        const rect = el.getBoundingClientRect?.();
+        if (!rect || rect.width <= 0 || rect.height <= 0 || rect.height > 96) continue;
+        const text = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        const lower = text.toLowerCase();
+        if (!lower || !lower.includes(target)) continue;
+        const score = lower === target ? 0 : lower.startsWith(target) ? 1 : 2;
+        candidates.push({ el, score, len: lower.length });
+      }
+    }
+    candidates.sort((a, b) => a.score - b.score || a.len - b.len);
+    return candidates[0]?.el || null;
+  }
+  function waitForCondition(checkFn, timeoutMs = 1500, intervalMs = 60) {
+    return new Promise(resolve => {
+      const immediate = checkFn();
+      if (immediate) {
+        resolve(immediate);
+        return;
+      }
+      const deadline = Date.now() + timeoutMs;
+      const timer = setInterval(() => {
+        const hit = checkFn();
+        if (hit || Date.now() >= deadline) {
+          clearInterval(timer);
+          resolve(hit || null);
+        }
+      }, intervalMs);
+    });
+  }
+  async function handleAssignToMeClick() {
+    if (!panel) return;
+    const runId = ++assignToMeRunId;
+    const userName = resolveCurrentUserName(panel, cachedAssigneeSection || findAssigneeSection(panel));
+    if (!userName) {
+      setToMeFeedback('No user', '#854b16', false, 2000);
+      return;
+    }
+    setToMeFeedback('To Me…', '#2f3b52', true);
+    let field = findCustomFieldRow(panel, 'Assigned within the team');
+    if (!field && expandCollapsedMoreFields(panel)) {
+      field = await waitForCondition(() => findCustomFieldRow(panel, 'Assigned within the team'), 1200, 70);
+      if (runId !== assignToMeRunId) return;
+    }
+    if (!field) {
+      setToMeFeedback('No field', '#854b16', false, 2000);
+      return;
+    }
+    const { row, labelEl, labelRect } = field;
+    const rightNodes = queryAllDeep(row, '*').filter(node => {
+      if (node === labelEl || node.contains?.(labelEl) || labelEl.contains?.(node)) return false;
+      const rect = node.getBoundingClientRect?.();
+      return rect && rect.width > 8 && rect.height > 8 && rect.left >= labelRect.right - 8;
+    });
+    const currentValueText = rightNodes.map(n => String(n.innerText || n.textContent || '')).join(' ').replace(/\s+/g, ' ').trim();
+    if (new RegExp(`\\b${userName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(currentValueText)) {
+      setToMeFeedback('✓ Assigned', '#176640', false, 1600);
+      return;
+    }
+    const trigger = rightNodes.find(n =>
+      n.matches?.('button, [role="button"], input, [tabindex], [contenteditable="true"], [class*="value" i], [class*="empty" i], [class*="control" i]')
+    ) || rightNodes[0] || row;
+    trigger.scrollIntoView?.({ block: 'nearest' });
+    trigger.click?.();
+    const input = await waitForCondition(() => findActiveUserPickerInput(row), 1400, 60);
+    if (runId !== assignToMeRunId) return;
+    if (!input) {
+      setToMeFeedback('Open failed', '#854b16', false, 2000);
+      return;
+    }
+    setFieldInputValue(input, userName);
+    const option = await waitForCondition(() => findMatchingUserOption(userName, row), 1800, 80);
+    if (runId !== assignToMeRunId) return;
+    if (!option) {
+      setToMeFeedback('Not found', '#854b16', false, 2000);
+      return;
+    }
+    option.scrollIntoView?.({ block: 'nearest' });
+    for (const evtName of ['mousedown', 'mouseup']) {
+      try { option.dispatchEvent(new MouseEvent(evtName, { bubbles: true, cancelable: true })); } catch {}
+    }
+    option.click?.();
+    await new Promise(resolve => setTimeout(resolve, 180));
+    if (runId !== assignToMeRunId) return;
+    const confirmBtn = queryAllDeep(document.body, '.cdk-overlay-pane button, [role="dialog"] button').find(btn =>
+      btn !== toMeButton && /^(?:done|apply|save|ok)$/i.test(String(btn.textContent || '').trim())
+    );
+    if (confirmBtn) {
+      confirmBtn.click?.();
+    } else if (document.activeElement && findActiveUserPickerInput(row)) {
+      labelEl.click?.();
+    }
+    setToMeFeedback('✓ To Me', '#176640', false, 1800);
   }
   function isOverlayOrDialogNode(node) {
     if (!(node instanceof Element)) return false;
