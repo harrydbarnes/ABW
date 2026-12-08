@@ -1495,7 +1495,7 @@ fn install_native_process_failed_handler(app: &AppHandle, tab_id: &str, webview:
         };
         let app_inner = app_handle.clone();
         let tab_inner = failed_tab_id.clone();
-        let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| unsafe {
+        let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
             let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(0);
             if let Some(args) = args {
                 let _ = args.ProcessFailedKind(&mut kind);
