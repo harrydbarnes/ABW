@@ -403,19 +403,25 @@
       return [Number(match[1]), Number(match[2]), Number(match[3])];
     };
 
+    const ownBackgroundColor = (style) => {
+      const bg = style.backgroundColor || "";
+      if (parseRgb(bg)) {
+        return bg;
+      }
+      const extracted = abwExtractCssColors(style.backgroundImage);
+      if (extracted.length > 0) {
+        const { r, g, b } = extracted[0];
+        return `rgb(${r}, ${g}, ${b})`;
+      }
+      return "";
+    };
+
     const resolveBackgroundColor = (element) => {
       for (let node = element; node && node instanceof Element; node = node.parentElement) {
         const style = window.getComputedStyle(node);
         if (style.visibility === "hidden" || style.display === "none") continue;
-        const bg = style.backgroundColor || "";
-        if (parseRgb(bg)) {
-          return bg;
-        }
-        const extracted = abwExtractCssColors(style.backgroundImage);
-        if (extracted.length > 0) {
-          const { r, g, b } = extracted[0];
-          return `rgb(${r}, ${g}, ${b})`;
-        }
+        const own = ownBackgroundColor(style);
+        if (own) return own;
       }
       return "";
     };
@@ -438,8 +444,11 @@
     let sidebarRight = null;
     let sidebarTop = 0;
     const minContentWidth = Math.min(260, viewportWidth * 0.28);
+    const maxSidebarWidth = Math.min(440, viewportWidth * 0.48);
 
-    // 1. Primary: find the colored left sidebar column so its right edge anchors the main content corner.
+    // 1. Primary: find the outermost colored left sidebar column (avoiding narrower inner scroll wrappers).
+    let bestOwnSidebar = null;
+    let bestResolvedSidebar = null;
     for (const [px, py] of [[18, 24], [18, 140], [18, Math.round(viewportHeight * 0.45)], [56, 140]]) {
       const stack =
         document.elementsFromPoint?.(px, py) ||
@@ -459,117 +468,83 @@
             rect.left > 16 ||
             rect.top > 60 ||
             rect.width < 44 ||
-            rect.width > Math.min(440, viewportWidth * 0.48) ||
+            rect.width > maxSidebarWidth ||
             rect.height < viewportHeight * 0.55
           ) {
             continue;
           }
           const style = window.getComputedStyle(current);
           if (style.visibility === "hidden" || style.display === "none") continue;
-          const bg = resolveBackgroundColor(current);
-          if (!bg || isNearWhite(bg)) continue;
-          sidebarColor = bg;
-          matchedSidebarEl = current;
-          sidebarRight = rect.right;
-          sidebarTop = Math.max(0, rect.top);
-          break;
+          const ownBg = ownBackgroundColor(style);
+          if (ownBg && !isNearWhite(ownBg)) {
+            if (!bestOwnSidebar || rect.right > bestOwnSidebar.right) {
+              bestOwnSidebar = { el: current, bg: ownBg, right: rect.right, top: Math.max(0, rect.top) };
+            }
+          } else if (!bestOwnSidebar) {
+            const bg = resolveBackgroundColor(current);
+            if (bg && !isNearWhite(bg) && (!bestResolvedSidebar || rect.right > bestResolvedSidebar.right)) {
+              bestResolvedSidebar = { el: current, bg, right: rect.right, top: Math.max(0, rect.top) };
+            }
+          }
         }
-        if (sidebarColor) break;
       }
-      if (sidebarColor) break;
+      if (bestOwnSidebar) break;
+    }
+    const chosenSidebar = bestOwnSidebar || bestResolvedSidebar;
+    if (chosenSidebar) {
+      sidebarColor = chosenSidebar.bg;
+      matchedSidebarEl = chosenSidebar.el;
+      sidebarRight = chosenSidebar.right;
+      sidebarTop = chosenSidebar.top;
     }
 
-    // 2. Match the main content container directly abutting the left sidebar (never a movable right pane).
-    if (sidebarRight !== null && sidebarRight < viewportWidth - 60) {
+    // 2. Match the leftmost main content container at or after sidebarRight (never a movable right pane).
+    const minContentLeft = sidebarRight !== null ? Math.max(44, sidebarRight - 4) : 44;
+    const probeXs =
+      sidebarRight !== null && sidebarRight < viewportWidth - 60
+        ? [16, 48, 96]
+            .map((offset) => Math.min(viewportWidth - 20, Math.round(sidebarRight + offset)))
+            .filter((x) => x > sidebarRight)
+        : [0.22, 0.35, 0.45, 0.6]
+            .map((ratio) => Math.round(viewportWidth * ratio))
+            .filter((x) => x > 48 && x < viewportWidth - 20);
+    for (const contentProbeX of probeXs) {
+      for (const py of [24, 48, 80, 140]) {
+        const stack =
+          document.elementsFromPoint?.(contentProbeX, py) ||
+          [document.elementFromPoint?.(contentProbeX, py)].filter(Boolean);
+        for (const node of stack) {
+          if (!(node instanceof Element) || node.id === cornerId) continue;
+          if (node === document.body || node === document.documentElement) continue;
+          if (node.closest?.('[role="dialog"], [aria-modal="true"]')) continue;
+          const rect = node.getBoundingClientRect?.();
+          if (
+            !rect ||
+            rect.left < minContentLeft ||
+            rect.left > maxSidebarWidth ||
+            rect.top < 0 ||
+            rect.top > 96 ||
+            rect.width < minContentWidth ||
+            rect.height < viewportHeight * 0.55
+          ) {
+            continue;
+          }
+          const style = window.getComputedStyle(node);
+          if (style.visibility === "hidden" || style.display === "none") continue;
+          if (
+            isLightContentColor(style.backgroundColor) &&
+            (cornerLeft === null || rect.left < cornerLeft)
+          ) {
+            cornerLeft = rect.left;
+            cornerTop = Math.max(0, rect.top);
+            matchedContentEl = node;
+          }
+        }
+      }
+    }
+    if (cornerLeft === null && sidebarRight !== null && sidebarRight < viewportWidth - 60) {
       cornerLeft = sidebarRight;
       cornerTop = sidebarTop;
-      let fallbackContentEl = null;
-      let fallbackTop = sidebarTop;
-      const adjacentXs = [16, 48]
-        .map((offset) => Math.min(viewportWidth - 20, Math.round(sidebarRight + offset)))
-        .filter((x) => x > sidebarRight);
-      for (const adjacentX of adjacentXs) {
-        for (const py of [24, 48, 80, 140]) {
-          const stack =
-            document.elementsFromPoint?.(adjacentX, py) ||
-            [document.elementFromPoint?.(adjacentX, py)].filter(Boolean);
-          for (const node of stack) {
-            if (!(node instanceof Element) || node.id === cornerId) continue;
-            if (node === document.body || node === document.documentElement) continue;
-            if (node.closest?.('[role="dialog"], [aria-modal="true"]')) continue;
-            const rect = node.getBoundingClientRect?.();
-            if (
-              !rect ||
-              Math.abs(rect.left - sidebarRight) > 12 ||
-              rect.top < 0 ||
-              rect.top > 96 ||
-              rect.width < minContentWidth ||
-              rect.height < viewportHeight * 0.55
-            ) {
-              continue;
-            }
-            const style = window.getComputedStyle(node);
-            if (style.visibility === "hidden" || style.display === "none") continue;
-            if (isLightContentColor(style.backgroundColor)) {
-              cornerLeft = rect.left;
-              cornerTop = Math.max(0, rect.top);
-              matchedContentEl = node;
-              break;
-            }
-            if (!fallbackContentEl) {
-              fallbackContentEl = node;
-              fallbackTop = Math.max(0, rect.top);
-            }
-          }
-          if (matchedContentEl) break;
-        }
-        if (matchedContentEl) break;
-      }
-      if (!matchedContentEl && fallbackContentEl) {
-        matchedContentEl = fallbackContentEl;
-        cornerTop = fallbackTop;
-      }
-    }
-
-    // 3. Fallback when sidebar column could not be measured: pick the leftmost light content container.
-    if (cornerLeft === null) {
-      const probeXs = [0.22, 0.35, 0.45, 0.6]
-        .map((ratio) => Math.round(viewportWidth * ratio))
-        .filter((x) => x > 48 && x < viewportWidth - 20);
-      for (const contentProbeX of probeXs) {
-        for (const py of [24, 48, 80, 140]) {
-          const stack =
-            document.elementsFromPoint?.(contentProbeX, py) ||
-            [document.elementFromPoint?.(contentProbeX, py)].filter(Boolean);
-          for (const node of stack) {
-            if (!(node instanceof Element) || node.id === cornerId) continue;
-            if (node === document.body || node === document.documentElement) continue;
-            if (node.closest?.('[role="dialog"], [aria-modal="true"]')) continue;
-            const rect = node.getBoundingClientRect?.();
-            if (
-              !rect ||
-              rect.left < 44 ||
-              rect.left > Math.min(440, viewportWidth * 0.48) ||
-              rect.top < 0 ||
-              rect.top > 96 ||
-              rect.width < minContentWidth ||
-              rect.height < viewportHeight * 0.55
-            ) {
-              continue;
-            }
-            const style = window.getComputedStyle(node);
-            if (style.visibility === "hidden" || style.display === "none") continue;
-            if (
-              isLightContentColor(style.backgroundColor) &&
-              (cornerLeft === null || rect.left < cornerLeft)
-            ) {
-              cornerLeft = rect.left;
-              cornerTop = Math.max(0, rect.top);
-              matchedContentEl = node;
-            }
-          }
-        }
-      }
     }
 
     if (!sidebarColor) {
@@ -769,6 +744,7 @@
   let abwPendingThemeHits = 0;
   const abwReportWrikeTheme = (force = false) => {
     if (abwAutoDownload || !abwIsWrikeHost() || (!force && document.hidden)) return null;
+    if (force) abwLastFullCornerSyncAt = 0;
     abwSyncWrikeContentCorner();
     if (document.readyState && document.readyState !== "complete") {
       window.addEventListener(
@@ -829,6 +805,8 @@
       abwBootTintLoadTimer = 0;
     }
     document.getElementById("abw-boot-theme-tint")?.remove();
+    abwLastFullCornerSyncAt = 0;
+    abwScheduleCornerSync();
   };
   if (abwIsTopFrame && abwIsWrikeHost() && !abwAutoDownload) {
     const savedThemeId = typeof window.__abwSavedTheme === "string" ? window.__abwSavedTheme : "";
@@ -2053,13 +2031,19 @@
       }
     }
     let earlyCornerTimer = 0;
+    let settleCornerTimer = 0;
     if (abwIsTopFrame) {
       earlyCornerTimer = window.setTimeout(abwScheduleCornerSync, 900);
+      settleCornerTimer = window.setTimeout(() => {
+        abwLastFullCornerSyncAt = 0;
+        abwScheduleCornerSync();
+      }, 2200);
     }
     const prevCleanup = window.__abwSpellCleanup;
     window.__abwSpellCleanup = () => {
       if (inboxPollTimer) window.clearInterval(inboxPollTimer);
       if (earlyCornerTimer) window.clearTimeout(earlyCornerTimer);
+      if (settleCornerTimer) window.clearTimeout(settleCornerTimer);
       if (abwBootTintTimer) {
         window.clearTimeout(abwBootTintTimer);
         abwBootTintTimer = 0;

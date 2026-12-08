@@ -874,6 +874,8 @@ test('corner radius anchors to the main content edge next to the sidebar even wh
   }
 
   const sidebar = new FakeElement({ left: 0, right: 220, top: 0, width: 220, height: 800 }, 'rgb(0, 62, 60)');
+  const sidebarScrollInner = new FakeElement({ left: 0, right: 202, top: 0, width: 202, height: 800 }, 'rgba(0, 0, 0, 0)');
+  sidebarScrollInner.parentElement = sidebar;
   const mainContent = new FakeElement({ left: 220, right: 1200, top: 0, width: 980, height: 800 }, 'rgb(255, 255, 255)');
   const movableTaskPane = new FakeElement({ left: 360, right: 1200, top: 0, width: 840, height: 800 }, 'rgb(255, 255, 255)');
   const body = new FakeElement({ left: 0, right: 1200, top: 0, width: 1200, height: 800 }, 'rgb(255, 255, 255)');
@@ -893,6 +895,7 @@ test('corner radius anchors to the main content edge next to the sidebar even wh
     },
     createElementNS: () => new FakeElement({ left: 0, right: 13, top: 0, width: 13, height: 13 }, ''),
     elementsFromPoint: (x) => {
+      if (x <= 202) return [sidebarScrollInner, sidebar, body];
       if (x <= 220) return [sidebar, body];
       if (x < 360) return [mainContent, body];
       return [movableTaskPane, mainContent, body];
