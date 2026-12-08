@@ -1485,7 +1485,7 @@ fn nudge_native_webview_repaint(app: &AppHandle, tab_id: &str, webview: &Webview
                     let _ = app_handle.run_on_main_thread(move || {
                         if let Ok(label) = wrike_tab_label(&owned_tab_id) {
                             if let Some(wv) = restore_app.get_webview(&label) {
-                                let _ = wv.with_webview(move |pw| unsafe {
+                                let _ = wv.with_webview(move |pw| {
                                     let controller = pw.controller();
                                     let mut current = std::mem::zeroed();
                                     if controller.Bounds(&mut current).is_ok()
