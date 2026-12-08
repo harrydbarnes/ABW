@@ -1061,6 +1061,7 @@
   const scheduleApply = (mutations) => {
     if (abwIsTopFrame && abwIsWrikeHost() && !abwAutoDownload && !document.hidden) {
       abwScheduleBackdropNeutralize();
+      abwScheduleProofingSwitchSync();
       if (!document.getElementById("abw-wrike-corner")) {
         abwScheduleCornerSync();
       }
@@ -1753,11 +1754,212 @@
     }
     return null;
   };
+  const abwNotForApprovalPattern = /\bnot\s+for\s+approval\b/i;
+  const abwForApprovalHeaderPattern = /\b(?:files?\s+for\s+approval|for\s+approval|approval)\b/i;
+  const abwRowApprovalPattern = /\b(?:pending\s+approval|for\s+approval|changes\s+required|approved)\b/i;
+  const abwIsApprovalAttachment = (attachmentItem, target = null) => {
+    if (
+      target instanceof Element &&
+      target.closest?.('[data-application*="approval" i], [class*="approval" i]') &&
+      !abwNotForApprovalPattern.test(target.textContent || "")
+    ) {
+      return true;
+    }
+    if (!(attachmentItem instanceof Element)) return false;
+
+    const itemText = String(attachmentItem.textContent || "").replace(/\s+/g, " ").trim();
+    if (!abwNotForApprovalPattern.test(itemText) && abwRowApprovalPattern.test(itemText)) {
+      return true;
+    }
+    if (attachmentItem.querySelector?.('[data-application*="approval" i], [class*="approval" i]')) {
+      return true;
+    }
+
+    const listRoot = attachmentItem.closest?.(
+      'wrike-attachments-common-list, [data-application="common-attachments-list"]'
+    );
+    let current = attachmentItem;
+    while (current && current !== document.body) {
+      for (let prev = current.previousElementSibling; prev; prev = prev.previousElementSibling) {
+        if (prev.matches?.('wrike-attachments-list-item, wrike-attachments-list-item-wrapper')) {
+          continue;
+        }
+        const prevText = String(prev.textContent || "").replace(/\s+/g, " ").trim();
+        if (!prevText || prevText.length > 160) continue;
+        if (abwNotForApprovalPattern.test(prevText)) {
+          return false;
+        }
+        if (
+          !abwSupportedFileName.test(prevText) &&
+          abwForApprovalHeaderPattern.test(prevText)
+        ) {
+          return true;
+        }
+      }
+      if (current === listRoot) break;
+      const parent = current.parentElement;
+      if (!parent || parent === document.body) break;
+      if (
+        parent.matches?.('[data-application*="approval" i], [class*="approval" i]') &&
+        !abwNotForApprovalPattern.test(String(parent.textContent || "").slice(0, 120))
+      ) {
+        return true;
+      }
+      current = parent;
+    }
+    return false;
+  };
+  const abwTriggerDownloadForPreview = (control, fileName = "") => {
+    abwShowPreviewLoading(fileName);
+    abwExpectingDownloadUntil = Date.now() + 5000;
+    abwMarkPreviewIntent();
+    window.setTimeout(() => {
+      const downloadLink = control.closest("a") || (control.tagName === "A" ? control : null);
+      if (downloadLink) {
+        downloadLink.removeAttribute("target");
+        downloadLink.setAttribute("download", "");
+      }
+      control.click();
+    }, 0);
+  };
+  const abwFindProofingDownloadControl = (root) => {
+    if (!(root instanceof Element || root === document)) return null;
+    return Array.from(root.querySelectorAll('button, a, [role="button"], [role="link"]')).find(
+      (control) => {
+        if (!abwIsVisible(control) || control.id === "abw-proofing-switch-btn") {
+          return false;
+        }
+        return (
+          abwDownloadWord.test(abwControlLabel(control)) ||
+          control.hasAttribute("download") ||
+          abwLooksLikeDownloadUrl(control.getAttribute("href"))
+        );
+      }
+    );
+  };
+  let abwProofingRafId = 0;
+  const abwSyncProofingSwitchButton = () => {
+    if (abwAutoDownload || !abwIsWrikeHost() || !abwIsTopFrame || document.hidden || !document.body) {
+      document.getElementById("abw-proofing-switch-btn")?.remove();
+      return;
+    }
+    const btnId = "abw-proofing-switch-btn";
+    const activeRoot = Array.from(document.querySelectorAll(abwProofingViewerSelector))
+      .filter(abwIsVisible)
+      .reverse()[0];
+    if (!activeRoot) {
+      document.getElementById(btnId)?.remove();
+      return;
+    }
+    const headerSlice = String(activeRoot.textContent || "").slice(0, 800);
+    const matchedFileName = headerSlice.match(abwSupportedFileName)?.[0]?.trim() || "";
+    const downloadCtrl = abwFindProofingDownloadControl(activeRoot);
+    if (!matchedFileName || !downloadCtrl) {
+      document.getElementById(btnId)?.remove();
+      return;
+    }
+    if (!document.getElementById("abw-proofing-switch-style")) {
+      const style = document.createElement("style");
+      style.id = "abw-proofing-switch-style";
+      style.textContent = `
+        #${btnId} {
+          position: fixed;
+          z-index: 2147483646;
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 4px 10px;
+          border-radius: 6px;
+          border: 1px solid rgba(255, 255, 255, 0.24);
+          background: rgba(255, 255, 255, 0.12);
+          color: #f4f7fb;
+          font: 500 12px/1.25 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+          cursor: pointer;
+          white-space: nowrap;
+          transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+        }
+        #${btnId}:hover {
+          background: rgba(255, 255, 255, 0.22);
+          border-color: rgba(255, 255, 255, 0.45);
+          transform: translateY(-1px);
+        }
+        #${btnId}:active { transform: translateY(0); }
+        @media (prefers-reduced-motion: reduce) {
+          #${btnId} { transition: none; }
+          #${btnId}:hover { transform: none; }
+        }
+      `;
+      (document.head || document.documentElement)?.append(style);
+    }
+    let btn = document.getElementById(btnId);
+    if (!btn) {
+      btn = document.createElement("button");
+      btn.id = btnId;
+      btn.type = "button";
+      btn.textContent = "ABW Preview";
+      btn.title = "Switch to ABW File Previewer";
+      btn.setAttribute("aria-label", "Switch to ABW File Previewer");
+      btn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const currentRoot = Array.from(document.querySelectorAll(abwProofingViewerSelector))
+          .filter(abwIsVisible)
+          .reverse()[0];
+        const currentDownload = currentRoot ? abwFindProofingDownloadControl(currentRoot) : null;
+        if (!currentDownload) return;
+        const currentName =
+          String(currentRoot.textContent || "").slice(0, 800).match(abwSupportedFileName)?.[0]?.trim() || "";
+        abwCancelQueuedPreviewDownload();
+        abwTriggerDownloadForPreview(currentDownload, currentName);
+      });
+    }
+    const vw = window.innerWidth || document.documentElement?.clientWidth || 1200;
+    const closeBtn = activeRoot.querySelector('button[data-application="proofing-header-close"]');
+    const closeRect = closeBtn && abwIsVisible(closeBtn) ? closeBtn.getBoundingClientRect() : null;
+    const dlRect = downloadCtrl.getBoundingClientRect();
+    let topPx = 14;
+    let rightPx = 260;
+    if (closeRect) {
+      topPx = Math.max(6, Math.round(closeRect.top + (closeRect.height - 26) / 2));
+      const headerButtons = Array.from(activeRoot.querySelectorAll('button, [role="button"], a'))
+        .filter((el) => el !== btn && abwIsVisible(el))
+        .map((el) => el.getBoundingClientRect())
+        .filter(
+          (r) =>
+            Math.abs(r.top - closeRect.top) < 20 &&
+            r.right <= closeRect.left + 4 &&
+            closeRect.left - r.left < 440
+        )
+        .sort((a, b) => a.left - b.left);
+      const anchorLeft = headerButtons.length ? headerButtons[0].left : closeRect.left;
+      rightPx = Math.max(12, Math.round(vw - anchorLeft + 12));
+    } else if (dlRect && dlRect.top < 120 && dlRect.left > vw * 0.4) {
+      topPx = Math.max(6, Math.round(dlRect.top + (dlRect.height - 26) / 2));
+      rightPx = Math.max(12, Math.round(vw - dlRect.left + 12));
+    }
+    btn.style.top = `${topPx}px`;
+    btn.style.right = `${rightPx}px`;
+    if (btn.parentElement !== document.body) {
+      document.body.append(btn);
+    }
+  };
+  const abwScheduleProofingSwitchSync = () => {
+    if (abwAutoDownload || !abwIsWrikeHost() || !abwIsTopFrame || document.hidden || abwProofingRafId) {
+      return;
+    }
+    abwProofingRafId = window.requestAnimationFrame(() => {
+      abwProofingRafId = 0;
+      abwSyncProofingSwitchButton();
+    });
+  };
   const abwKeepDownloadsInWebview = (event) => {
     if (!event.isTrusted) return;
     abwScheduleThemeDetect(220);
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
+    if (target.id === "abw-proofing-switch-btn" || target.closest("#abw-proofing-switch-btn")) {
+      return;
+    }
     if (target.closest('[data-application="file-list-expander"], wrike-checkbox-v2, input[type="checkbox"]')) {
       abwCancelQueuedPreviewDownload();
       return;
@@ -1767,7 +1969,7 @@
       const rawName = (attachmentItem.querySelector('wrike-attachments-filename')?.textContent || "").trim();
       const matchedName = rawName.match(abwSupportedFileName)?.[0]?.trim() || abwFindSupportedFileName(attachmentItem);
       if (matchedName) {
-        if (abwShouldUseNativeImageViewer(matchedName)) {
+        if (abwShouldUseNativeImageViewer(matchedName) || abwIsApprovalAttachment(attachmentItem, target)) {
           abwCancelQueuedPreviewDownload();
           return;
         }
@@ -1777,18 +1979,7 @@
           event.stopPropagation();
           event.stopImmediatePropagation();
           abwCancelQueuedPreviewDownload();
-          abwShowPreviewLoading(matchedName);
-          abwExpectingDownloadUntil = Date.now() + 5000;
-          abwMarkPreviewIntent();
-          window.setTimeout(() => {
-            const downloadLink =
-              inlineDownload.closest("a") || (inlineDownload.tagName === "A" ? inlineDownload : null);
-            if (downloadLink) {
-              downloadLink.removeAttribute("target");
-              downloadLink.setAttribute("download", "");
-            }
-            inlineDownload.click();
-          }, 0);
+          abwTriggerDownloadForPreview(inlineDownload, matchedName);
         } else {
           abwQueuePreviewDownload(matchedName);
         }
@@ -1810,6 +2001,10 @@
       return;
     }
     if (target.closest(abwProofingViewerSelector)) {
+      abwCancelQueuedPreviewDownload();
+      return;
+    }
+    if (abwIsApprovalAttachment(attachmentItem, target)) {
       abwCancelQueuedPreviewDownload();
       return;
     }
@@ -1938,6 +2133,10 @@
         window.cancelAnimationFrame(abwBackdropRafId);
         abwBackdropRafId = 0;
       }
+      if (abwProofingRafId) {
+        window.cancelAnimationFrame(abwProofingRafId);
+        abwProofingRafId = 0;
+      }
       observer?.disconnect();
       themeObserver?.disconnect();
       abwCornerResizeObserver?.disconnect();
@@ -1979,6 +2178,7 @@
     }
     const handleResizeCornerSync = () => {
       abwScheduleCornerSync();
+      abwScheduleProofingSwitchSync();
       abwScheduleThemeDetect(120);
     };
     abwCornerDragActive = false;
@@ -2011,6 +2211,7 @@
       if (!document.hidden) {
         abwScheduleTaskAndInbox(80);
         abwScheduleBackdropNeutralize();
+        abwScheduleProofingSwitchSync();
         abwScheduleCornerSync();
         abwScheduleThemeDetect(120);
       }

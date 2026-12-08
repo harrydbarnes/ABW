@@ -2826,6 +2826,8 @@ fn download_handler(
                 }
                 if close_webview_on_finish {
                     let _ = webview.close();
+                } else {
+                    let _ = webview.eval("window.__abwHidePreviewLoading?.();");
                 }
             }
             _ => {}

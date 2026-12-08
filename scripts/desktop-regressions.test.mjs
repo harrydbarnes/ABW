@@ -736,7 +736,7 @@ test('wake recovery resumes visible WebViews, installs ProcessFailed recovery, a
 
   assert.match(source, /window\.__abwOnWrikeWake = \(\) =>/);
   assert.match(source, /window\.addEventListener\("pageshow",\s*handleVisibilityTaskSync\)/);
-  assert.match(source, /handleVisibilityTaskSync = \(\) => \{\s*if \(!document\.hidden\) \{\s*abwScheduleTaskAndInbox\(80\);\s*abwScheduleBackdropNeutralize\(\);\s*abwScheduleCornerSync\(\);\s*abwScheduleThemeDetect\(120\);/);
+  assert.match(source, /handleVisibilityTaskSync = \(\) => \{\s*if \(!document\.hidden\) \{\s*abwScheduleTaskAndInbox\(80\);\s*abwScheduleBackdropNeutralize\(\);\s*abwScheduleProofingSwitchSync\(\);\s*abwScheduleCornerSync\(\);\s*abwScheduleThemeDetect\(120\);/);
   assert.match(source, /!document\.getElementById\("abw-wrike-corner"\)\s*\)\s*\{\s*abwScheduleCornerSync\(\);/);
 });
 
@@ -1008,6 +1008,153 @@ test('tinted modal backdrop scrims are neutralized without shifting the user sid
   assert.equal(cornerScheduled, 1);
   assert.equal(appendedStyles.length, 1);
   assert.match(appendedStyles[0].textContent, /rgba\(0,\s*0,\s*0,\s*var\(--abw-backdrop-alpha/);
+});
+
+test('approval attachments stay in Wrike native proofing viewer with an ABW Preview switch button', () => {
+  const start = source.indexOf('  const abwNotForApprovalPattern =');
+  const end = source.indexOf('  const abwPatchWindowOpen =', start);
+  assert.ok(start >= 0 && end > start);
+  const block = source.slice(start, end);
+
+  const mkNode = ({ tag = 'div', text = '', attrs = {}, children = [], rect = { top: 20, left: 400, right: 430, bottom: 44, width: 30, height: 24 } } = {}) => {
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: attrs.id || '',
+      textContent: text,
+      parentElement: null,
+      children,
+      previousElementSibling: null,
+      style: {},
+      disabled: false,
+      getAttribute: (k) => attrs[k] ?? null,
+      setAttribute: (k, v) => { attrs[k] = v; },
+      removeAttribute: (k) => { delete attrs[k]; },
+      hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+      getBoundingClientRect: () => rect,
+      matches: (sel) => sel.split(',').some((s) => s.trim().toLowerCase() === tag.toLowerCase()),
+      closest: (sel) => {
+        for (let cur = node; cur; cur = cur.parentElement) {
+          if (sel.split(',').some((s) => {
+            const trimmed = s.trim().toLowerCase();
+            if (trimmed === cur.tagName.toLowerCase()) return true;
+            if (trimmed.includes('data-application*="approval"') && (cur.getAttribute?.('data-application') || '').includes('approval')) return true;
+            if (trimmed.includes('#abw-proofing-switch-btn') && cur.id === 'abw-proofing-switch-btn') return true;
+            return false;
+          })) return cur;
+        }
+        return null;
+      },
+      querySelector: (sel) => node.querySelectorAll(sel)[0] || null,
+      querySelectorAll: (sel) => {
+        const all = [];
+        const walk = (cur) => {
+          for (const ch of cur.children) {
+            all.push(ch);
+            walk(ch);
+          }
+        };
+        walk(node);
+        return all.filter((n) => {
+          if (sel.includes('data-application="proofing-header-close"') && n.getAttribute('data-application') === 'proofing-header-close') return true;
+          if (sel.includes('button') && (n.tagName === 'BUTTON' || n.tagName === 'A' || n.getAttribute('role') === 'button')) return true;
+          if (sel.includes('approval') && ((n.getAttribute('data-application') || '').includes('approval') || (n.getAttribute('class') || '').includes('approval'))) return true;
+          return false;
+        });
+      },
+      click: () => { node._clicked = (node._clicked || 0) + 1; },
+      remove: () => { node.parentElement = null; },
+      append: (ch) => { node.children.push(ch); ch.parentElement = node; },
+    };
+    for (let i = 0; i < children.length; i++) {
+      children[i].parentElement = node;
+      children[i].previousElementSibling = i > 0 ? children[i - 1] : null;
+    }
+    return node;
+  };
+
+  const approvalHeader = mkNode({ tag: 'div', text: '1 of 2 files for approval' });
+  const approvalItem = mkNode({
+    tag: 'wrike-attachments-list-item',
+    text: 'ias_non_standard_FY27Boots.xlsx 10:29 Pending Approval: 2',
+  });
+  const notApprovalHeader = mkNode({ tag: 'div', text: '1 file not for approval' });
+  const normalItem = mkNode({
+    tag: 'wrike-attachments-list-item',
+    text: 'standard_media_plan.xlsx 10:25',
+  });
+  const listContainer = mkNode({
+    tag: 'wrike-attachments-common-list',
+    children: [approvalHeader, approvalItem, notApprovalHeader, normalItem],
+  });
+  const proofDownload = mkNode({
+    tag: 'button',
+    attrs: { 'aria-label': 'Download' },
+    rect: { top: 12, left: 980, right: 1004, bottom: 36, width: 24, height: 24 },
+  });
+  const proofClose = mkNode({
+    tag: 'button',
+    attrs: { 'data-application': 'proofing-header-close', 'aria-label': 'Close' },
+    rect: { top: 12, left: 1060, right: 1084, bottom: 36, width: 24, height: 24 },
+  });
+  const proofViewer = mkNode({
+    tag: 'wrike-proofing-app',
+    text: 'ias_non_standard_FY27Boots.xlsx Preview may show incorrect info',
+    rect: { top: 0, left: 0, right: 1200, bottom: 800, width: 1200, height: 800 },
+    children: [proofDownload, proofClose],
+  });
+  const head = mkNode({ tag: 'head' });
+  const body = mkNode({ tag: 'body', children: [listContainer, proofViewer] });
+  const createdNodes = [];
+  const doc = {
+    hidden: false,
+    head,
+    body,
+    documentElement: { clientWidth: 1200, clientHeight: 800 },
+    getElementById: (id) => createdNodes.find((n) => n.id === id) || null,
+    createElement: (tag) => {
+      const n = mkNode({ tag });
+      n.listeners = {};
+      n.addEventListener = (type, fn) => { n.listeners[type] = fn; };
+      createdNodes.push(n);
+      return n;
+    },
+    querySelectorAll: (sel) => (sel.includes('wrike-proofing-app') ? [proofViewer] : []),
+  };
+  const win = {
+    innerWidth: 1200,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    getComputedStyle: () => ({ visibility: 'visible', display: 'block' }),
+  };
+
+  let previewQueued = [];
+  let previewMarked = 0;
+  const fns = new Function(
+    'window', 'document', 'Element', 'abwAutoDownload', 'abwIsWrikeHost', 'abwIsTopFrame',
+    'abwSupportedFileName', 'abwShouldUseNativeImageViewer', 'abwDownloadWord', 'abwIsVisible',
+    'abwControlLabel', 'abwLooksLikeDownloadUrl', 'abwFindSupportedFileName',
+    'abwProofingViewerSelector', 'abwCancelQueuedPreviewDownload', 'abwQueuePreviewDownload',
+    'abwFindAttachmentDownloadControl', 'abwShowPreviewLoading', 'abwMarkPreviewIntent', 'abwScheduleThemeDetect',
+    `${block}; return { abwIsApprovalAttachment, abwSyncProofingSwitchButton };`
+  )(
+    win, doc, Object, false, () => true, true,
+    /[^\r\n]{1,180}[.](pdf|xlsx|docx)(?![a-z0-9])/i, () => false, /download/i, () => true,
+    (el) => el.getAttribute?.('aria-label') || el.textContent || '',
+    () => false, () => '',
+    'wrike-proofing-app', () => {}, (name) => previewQueued.push(name),
+    () => null, () => {}, () => { previewMarked += 1; }, () => {},
+  );
+
+  assert.equal(fns.abwIsApprovalAttachment(approvalItem), true);
+  assert.equal(fns.abwIsApprovalAttachment(normalItem), false);
+
+  fns.abwSyncProofingSwitchButton();
+  const switchBtn = doc.getElementById('abw-proofing-switch-btn');
+  assert.ok(switchBtn, 'ABW Preview switch button should mount in proofing header');
+  assert.equal(switchBtn.textContent, 'ABW Preview');
+  switchBtn.listeners.click({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(previewMarked, 1);
+  assert.equal(previewQueued.length, 0);
 });
 
 
