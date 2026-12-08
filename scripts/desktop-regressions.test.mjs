@@ -956,17 +956,18 @@ test('tinted modal backdrop scrims are neutralized without shifting the user sid
 
   const sidebarEl = makeMockEl({
     tag: 'ASIDE',
-    rect: { left: 0, top: 0, width: 220, height: 800 },
+    rect: { left: 0, right: 220, top: 0, width: 220, height: 800 },
     bg: 'rgb(0, 62, 60)',
     matchesFn: (sel) => sel.includes('aside'),
   });
+  sidebarEl.isConnected = true;
   const blueScrimEl = makeMockEl({
-    rect: { left: 0, top: 0, width: 1200, height: 800 },
+    rect: { left: 0, right: 1200, top: 0, width: 1200, height: 800 },
     bg: 'rgba(15, 38, 92, 0.45)',
   });
   const dialogEl = makeMockEl({
     tag: 'DIALOG',
-    rect: { left: 40, top: 40, width: 900, height: 700 },
+    rect: { left: 40, right: 940, top: 40, width: 900, height: 700 },
     bg: 'rgb(255, 255, 255)',
     backdropBg: 'rgba(18, 40, 88, 0.5)',
   });
@@ -981,33 +982,36 @@ test('tinted modal backdrop scrims are neutralized without shifting the user sid
     getElementById: (id) => appendedStyles.find((s) => s.id === id) || null,
     createElement: () => ({ id: '', textContent: '' }),
     elementsFromPoint: () => [blueScrimEl, sidebarEl],
-    querySelectorAll: (sel) => (sel === 'dialog' ? [dialogEl] : [blueScrimEl]),
+    querySelectorAll: (sel) => (sel === 'dialog' ? [dialogEl] : sel.includes('*') ? [] : [blueScrimEl]),
   };
   const win = {
     innerWidth: 1200,
     innerHeight: 800,
     getComputedStyle: (el, pseudo) => {
       if (pseudo === '::backdrop') {
-        return { backgroundColor: el._backdropBg, visibility: 'visible', display: 'block', opacity: '1' };
+        return { backgroundColor: el._backdropBg, visibility: 'visible', display: 'block', opacity: '1', position: 'fixed' };
       }
-      return { backgroundColor: el._bg, visibility: 'visible', display: 'block', opacity: el._opacity };
+      return { backgroundColor: el._bg, visibility: 'visible', display: 'block', opacity: el._opacity, position: 'fixed' };
     },
   };
 
   const neutralize = new Function(
-    'window', 'document', 'Element', 'abwAutoDownload', 'abwIsWrikeHost', 'abwIsTopFrame', 'abwScheduleCornerSync',
+    'window', 'document', 'Element', 'abwAutoDownload', 'abwIsWrikeHost', 'abwIsTopFrame', 'abwScheduleCornerSync', 'abwCornerObservedSidebar', 'abwCornerLastSidebarRight',
     `${backdropSlice}; return abwNeutralizeBackdropScrim;`
-  )(win, doc, Object, false, () => true, true, () => { cornerScheduled += 1; });
+  )(win, doc, Object, false, () => true, true, () => { cornerScheduled += 1; }, sidebarEl, 0);
 
   neutralize();
   assert.equal(blueScrimEl.dataset.abwNeutralBackdrop, '1');
   assert.equal(blueScrimEl.style.getPropertyValue('--abw-backdrop-alpha'), '0.45');
+  assert.equal(blueScrimEl.style.getPropertyValue('--abw-sidebar-right'), '220px');
   assert.equal(dialogEl.dataset.abwNeutralBackdrop, '1');
   assert.equal(dialogEl.style.getPropertyValue('--abw-backdrop-alpha'), '0.5');
+  assert.equal(dialogEl.style.getPropertyValue('--abw-sidebar-right'), '220px');
   assert.equal(sidebarEl.dataset.abwNeutralBackdrop, undefined);
   assert.equal(cornerScheduled, 1);
   assert.equal(appendedStyles.length, 1);
-  assert.match(appendedStyles[0].textContent, /rgba\(0,\s*0,\s*0,\s*var\(--abw-backdrop-alpha/);
+  assert.match(appendedStyles[0].textContent, /linear-gradient\([\s\S]*var\(--abw-sidebar-right[\s\S]*rgba\(0,\s*0,\s*0,\s*var\(--abw-backdrop-alpha/);
+  assert.match(appendedStyles[0].textContent, /clip-path:\s*inset\(0 0 0 var\(--abw-sidebar-right/);
 });
 
 test('approval attachments stay in Wrike native proofing viewer with an ABW Preview switch button', () => {
