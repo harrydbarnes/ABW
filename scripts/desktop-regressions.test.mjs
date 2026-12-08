@@ -720,10 +720,19 @@ test('wake recovery resumes visible WebViews, installs ProcessFailed recovery, a
   const native = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
   assert.match(native, /fn wake_wrike_tab\(/);
   assert.match(native, /fn wake_visible_wrike_tabs\(/);
-  assert.match(native, /WindowEvent::Focused\(true\) if label == "main" => \{\s*wake_visible_wrike_tabs\(app\);/);
+  assert.match(native, /fn nudge_native_webview_repaint\(/);
+  assert.match(native, /fn schedule_wrike_wake_health_probe\(/);
+  assert.match(native, /fn recover_blank_wrike_tab_on_main\(/);
+  assert.match(native, /WindowEvent::Focused\(true\) if label == "main" => \{\s*wake_visible_wrike_tabs\(app,\s*false\);/);
+  assert.match(native, /resume_native_webview\(webview\);\s*webview\s*\.show\(\)/);
   assert.match(native, /NotifyParentWindowPositionChanged\(\)/);
   assert.match(native, /ProcessFailedEventHandler::create/);
+  assert.match(native, /FocusChangedEventHandler::create/);
   assert.match(native, /window\.__abwOnWrikeWake\?\.\(\)/);
+
+  const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(appSource, /wakeVisibleWrikeTabs/);
+  assert.match(appSource, /gapMs > 45_000/);
 
   assert.match(source, /window\.__abwOnWrikeWake = \(\) =>/);
   assert.match(source, /window\.addEventListener\("pageshow",\s*handleVisibilityTaskSync\)/);

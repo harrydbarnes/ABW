@@ -353,6 +353,12 @@ export async function resumeWrikeTab(tabId: string): Promise<boolean> {
   return invokeDesktop<boolean>("resume_wrike_tab", { tabId });
 }
 
+export async function wakeVisibleWrikeTabs(): Promise<void> {
+  if (desktopRuntime) {
+    await invokeDesktop("wake_visible_wrike_tabs_cmd");
+  }
+}
+
 export async function resizeWrikeTabs(
   layouts?: WrikeTabLayout[],
   topInset?: number,

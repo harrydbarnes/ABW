@@ -54,6 +54,7 @@ import {
   subscribeToWrikeTabUpdates,
   suspendWrikeTab,
   takePendingDeepLink,
+  wakeVisibleWrikeTabs,
   wrikeTabAction,
   type WrikeShortcutEvent,
   type WrikeTabAction,
@@ -432,6 +433,38 @@ export function App() {
       wrikeSplitRatioRef.current,
     ).catch(() => undefined);
   }, [topBannerInset]);
+
+  useEffect(() => {
+    if (!isDesktopRuntime()) {
+      return;
+    }
+    let lastTickAt = Date.now();
+    const wakeIfWrikeVisible = () => {
+      if (screenRef.current === "wrike" && !document.hidden) {
+        void wakeVisibleWrikeTabs().catch(() => undefined);
+      }
+    };
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        wakeIfWrikeVisible();
+      }
+    };
+    const sleepWatchdogTimer = window.setInterval(() => {
+      const now = Date.now();
+      const gapMs = now - lastTickAt;
+      lastTickAt = now;
+      if (gapMs > 45_000) {
+        wakeIfWrikeVisible();
+      }
+    }, 15_000);
+    window.addEventListener("focus", wakeIfWrikeVisible);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.clearInterval(sleepWatchdogTimer);
+      window.removeEventListener("focus", wakeIfWrikeVisible);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, []);
 
   useEffect(() => {
     if (!isDesktopRuntime() || !settings.autoCheckForUpdates) {
