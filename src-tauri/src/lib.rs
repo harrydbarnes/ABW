@@ -1467,49 +1467,45 @@ fn set_native_memory_target_level(_webview: &Webview, _low: bool) {}
 
 #[cfg(windows)]
 fn nudge_native_webview_repaint(app: &AppHandle, tab_id: &str, webview: &Webview) {
-    let mut restored_target = None;
-    let _ = webview.with_webview(|platform_webview| unsafe {
+    let app_handle = app.clone();
+    let owned_tab_id = tab_id.to_owned();
+    let _ = webview.with_webview(move |platform_webview| unsafe {
         let controller = platform_webview.controller();
         let mut bounds = std::mem::zeroed();
         if controller.Bounds(&mut bounds).is_ok() && (bounds.right - bounds.left) > 2 {
             let mut nudged = bounds;
             nudged.right -= 1;
             if controller.SetBounds(nudged).is_ok() {
-                restored_target = Some((bounds, nudged));
+                tauri::async_runtime::spawn(async move {
+                    let _ = tauri::async_runtime::spawn_blocking(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(60));
+                    })
+                    .await;
+                    let restore_app = app_handle.clone();
+                    let _ = app_handle.run_on_main_thread(move || {
+                        if let Ok(label) = wrike_tab_label(&owned_tab_id) {
+                            if let Some(wv) = restore_app.get_webview(&label) {
+                                let _ = wv.with_webview(move |pw| unsafe {
+                                    let controller = pw.controller();
+                                    let mut current = std::mem::zeroed();
+                                    if controller.Bounds(&mut current).is_ok()
+                                        && current.left == nudged.left
+                                        && current.top == nudged.top
+                                        && current.right == nudged.right
+                                        && current.bottom == nudged.bottom
+                                    {
+                                        let _ = controller.SetBounds(bounds);
+                                    }
+                                    let _ = controller.NotifyParentWindowPositionChanged();
+                                });
+                            }
+                        }
+                    });
+                });
             }
         }
         let _ = controller.NotifyParentWindowPositionChanged();
     });
-    if let Some((original, nudged)) = restored_target {
-        let app_handle = app.clone();
-        let owned_tab_id = tab_id.to_owned();
-        tauri::async_runtime::spawn(async move {
-            let _ = tauri::async_runtime::spawn_blocking(|| {
-                std::thread::sleep(std::time::Duration::from_millis(60));
-            })
-            .await;
-            let restore_app = app_handle.clone();
-            let _ = app_handle.run_on_main_thread(move || {
-                if let Ok(label) = wrike_tab_label(&owned_tab_id) {
-                    if let Some(wv) = restore_app.get_webview(&label) {
-                        let _ = wv.with_webview(|pw| unsafe {
-                            let controller = pw.controller();
-                            let mut current = std::mem::zeroed();
-                            if controller.Bounds(&mut current).is_ok()
-                                && current.left == nudged.left
-                                && current.top == nudged.top
-                                && current.right == nudged.right
-                                && current.bottom == nudged.bottom
-                            {
-                                let _ = controller.SetBounds(original);
-                            }
-                            let _ = controller.NotifyParentWindowPositionChanged();
-                        });
-                    }
-                }
-            });
-        });
-    }
 }
 
 #[cfg(not(windows))]
