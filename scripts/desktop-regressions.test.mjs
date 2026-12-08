@@ -849,4 +849,72 @@ test('task-po adds a "To Me" button with "To You!" tooltip next to Assignee and 
   assert.equal(foundOption, userOption);
 });
 
+test('corner radius anchors to the main content edge next to the sidebar even when a right task pane is moved left', () => {
+  const fnStart = source.indexOf('  let abwCornerObservedContent = null;');
+  const fnEnd = source.indexOf('  const abwDetectActiveTaskTitle =', fnStart);
+  assert.ok(fnStart >= 0 && fnEnd > fnStart);
+  const cornerSlice = source.slice(fnStart, fnEnd);
+
+  class FakeElement {
+    constructor(rect, bg) {
+      this.rect = rect;
+      this.bg = bg;
+      this.id = '';
+      this.parentElement = null;
+      this.style = {};
+      this.children = [];
+      this.isConnected = true;
+    }
+    get firstElementChild() { return this.children[0] || null; }
+    closest() { return null; }
+    getBoundingClientRect() { return this.rect; }
+    setAttribute() {}
+    append(child) { this.children.push(child); child.isConnected = true; }
+    remove() { this.isConnected = false; }
+  }
+
+  const sidebar = new FakeElement({ left: 0, right: 220, top: 0, width: 220, height: 800 }, 'rgb(0, 62, 60)');
+  const mainContent = new FakeElement({ left: 220, right: 1200, top: 0, width: 980, height: 800 }, 'rgb(255, 255, 255)');
+  const movableTaskPane = new FakeElement({ left: 360, right: 1200, top: 0, width: 840, height: 800 }, 'rgb(255, 255, 255)');
+  const body = new FakeElement({ left: 0, right: 1200, top: 0, width: 1200, height: 800 }, 'rgb(255, 255, 255)');
+  let cornerNode = null;
+
+  const doc = {
+    hidden: false,
+    body: {
+      append(node) { cornerNode = node; node.isConnected = true; },
+    },
+    documentElement: { clientWidth: 1200, clientHeight: 800 },
+    getElementById: (id) => (cornerNode && cornerNode.id === id ? cornerNode : null),
+    createElement: () => {
+      const el = new FakeElement({ left: 0, right: 13, top: 0, width: 13, height: 13 }, '');
+      el.isConnected = false;
+      return el;
+    },
+    createElementNS: () => new FakeElement({ left: 0, right: 13, top: 0, width: 13, height: 13 }, ''),
+    elementsFromPoint: (x) => {
+      if (x <= 220) return [sidebar, body];
+      if (x < 360) return [mainContent, body];
+      return [movableTaskPane, mainContent, body];
+    },
+  };
+  doc.body.parentElement = null;
+
+  const win = {
+    innerWidth: 1200,
+    innerHeight: 800,
+    getComputedStyle: (el) => ({ visibility: 'visible', display: 'block', backgroundColor: el.bg, backgroundImage: 'none' }),
+  };
+
+  const syncCorner = new Function(
+    'window', 'document', 'Element', 'abwAutoDownload', 'abwIsWrikeHost', 'abwExtractCssColors',
+    `${cornerSlice}; return abwSyncWrikeContentCorner;`
+  )(win, doc, FakeElement, false, () => true, () => []);
+
+  syncCorner(false);
+  assert.ok(cornerNode, 'corner overlay should be created');
+  assert.equal(cornerNode.style.left, '219px');
+  assert.equal(cornerNode.style.top, '-1px');
+});
+
 
