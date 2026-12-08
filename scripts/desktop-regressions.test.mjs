@@ -736,7 +736,7 @@ test('wake recovery resumes visible WebViews, installs ProcessFailed recovery, a
 
   assert.match(source, /window\.__abwOnWrikeWake = \(\) =>/);
   assert.match(source, /window\.addEventListener\("pageshow",\s*handleVisibilityTaskSync\)/);
-  assert.match(source, /handleVisibilityTaskSync = \(\) => \{\s*if \(!document\.hidden\) \{\s*abwScheduleTaskAndInbox\(80\);\s*abwScheduleCornerSync\(\);\s*abwScheduleThemeDetect\(120\);/);
+  assert.match(source, /handleVisibilityTaskSync = \(\) => \{\s*if \(!document\.hidden\) \{\s*abwScheduleTaskAndInbox\(80\);\s*abwScheduleBackdropNeutralize\(\);\s*abwScheduleCornerSync\(\);\s*abwScheduleThemeDetect\(120\);/);
   assert.match(source, /!document\.getElementById\("abw-wrike-corner"\)\s*\)\s*\{\s*abwScheduleCornerSync\(\);/);
 });
 
@@ -927,6 +927,87 @@ test('corner radius anchors to the main content edge next to the sidebar even wh
   assert.ok(cornerNode, 'corner overlay should be created');
   assert.equal(cornerNode.style.left, '219px');
   assert.equal(cornerNode.style.top, '-1px');
+});
+
+test('tinted modal backdrop scrims are neutralized without shifting the user sidebar theme color', () => {
+  const fnStart = source.indexOf('  let abwBackdropRafId = 0;');
+  const fnEnd = source.indexOf('  const abwEditableSelector =', fnStart);
+  assert.ok(fnStart >= 0 && fnEnd > fnStart);
+  const backdropSlice = source.slice(fnStart, fnEnd);
+
+  const makeMockEl = ({ tag = 'DIV', rect, bg, opacity = '1', matchesFn = () => false, backdropBg = '' } = {}) => {
+    const props = {};
+    return {
+      tagName: tag,
+      id: '',
+      dataset: {},
+      style: {
+        setProperty(k, v) { props[k] = v; },
+        getPropertyValue(k) { return props[k] || ''; },
+      },
+      _bg: bg,
+      _opacity: opacity,
+      _backdropBg: backdropBg,
+      matches: matchesFn,
+      closest: () => null,
+      getBoundingClientRect: () => rect,
+    };
+  };
+
+  const sidebarEl = makeMockEl({
+    tag: 'ASIDE',
+    rect: { left: 0, top: 0, width: 220, height: 800 },
+    bg: 'rgb(0, 62, 60)',
+    matchesFn: (sel) => sel.includes('aside'),
+  });
+  const blueScrimEl = makeMockEl({
+    rect: { left: 0, top: 0, width: 1200, height: 800 },
+    bg: 'rgba(15, 38, 92, 0.45)',
+  });
+  const dialogEl = makeMockEl({
+    tag: 'DIALOG',
+    rect: { left: 40, top: 40, width: 900, height: 700 },
+    bg: 'rgb(255, 255, 255)',
+    backdropBg: 'rgba(18, 40, 88, 0.5)',
+  });
+  const appendedStyles = [];
+  let cornerScheduled = 0;
+
+  const doc = {
+    hidden: false,
+    head: { appendChild: (s) => appendedStyles.push(s) },
+    body: { appendChild: () => {} },
+    documentElement: { clientWidth: 1200, clientHeight: 800 },
+    getElementById: (id) => appendedStyles.find((s) => s.id === id) || null,
+    createElement: () => ({ id: '', textContent: '' }),
+    elementsFromPoint: () => [blueScrimEl, sidebarEl],
+    querySelectorAll: (sel) => (sel === 'dialog' ? [dialogEl] : [blueScrimEl]),
+  };
+  const win = {
+    innerWidth: 1200,
+    innerHeight: 800,
+    getComputedStyle: (el, pseudo) => {
+      if (pseudo === '::backdrop') {
+        return { backgroundColor: el._backdropBg, visibility: 'visible', display: 'block', opacity: '1' };
+      }
+      return { backgroundColor: el._bg, visibility: 'visible', display: 'block', opacity: el._opacity };
+    },
+  };
+
+  const neutralize = new Function(
+    'window', 'document', 'Element', 'abwAutoDownload', 'abwIsWrikeHost', 'abwIsTopFrame', 'abwScheduleCornerSync',
+    `${backdropSlice}; return abwNeutralizeBackdropScrim;`
+  )(win, doc, Object, false, () => true, true, () => { cornerScheduled += 1; });
+
+  neutralize();
+  assert.equal(blueScrimEl.dataset.abwNeutralBackdrop, '1');
+  assert.equal(blueScrimEl.style.getPropertyValue('--abw-backdrop-alpha'), '0.45');
+  assert.equal(dialogEl.dataset.abwNeutralBackdrop, '1');
+  assert.equal(dialogEl.style.getPropertyValue('--abw-backdrop-alpha'), '0.5');
+  assert.equal(sidebarEl.dataset.abwNeutralBackdrop, undefined);
+  assert.equal(cornerScheduled, 1);
+  assert.equal(appendedStyles.length, 1);
+  assert.match(appendedStyles[0].textContent, /rgba\(0,\s*0,\s*0,\s*var\(--abw-backdrop-alpha/);
 });
 
 

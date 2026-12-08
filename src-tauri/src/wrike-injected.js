@@ -276,7 +276,7 @@
     const sidebarCandidates = [];
     const layoutCandidates = [];
     for (const element of candidates) {
-      if (element.closest?.('[role="dialog"], [aria-modal="true"]')) {
+      if (element.closest?.('[role="dialog"], [aria-modal="true"]') || element.dataset?.abwNeutralBackdrop === "1") {
         continue;
       }
       const byText = abwMatchWrikeThemeText(abwElementIdentityText(element));
@@ -935,6 +935,108 @@
       if (!document.hidden) abwScheduleCornerSync();
     }, 300);
   };
+  let abwBackdropRafId = 0;
+  const abwEnsureNeutralBackdropStyle = () => {
+    if (document.getElementById("abw-neutral-backdrop-style")) return;
+    const root = document.head || document.documentElement;
+    if (!root) return;
+    const style = document.createElement("style");
+    style.id = "abw-neutral-backdrop-style";
+    style.textContent = `
+      dialog[data-abw-neutral-backdrop="1"]::backdrop {
+        background-color: rgba(0, 0, 0, var(--abw-backdrop-alpha, 0.42)) !important;
+      }
+      [data-abw-neutral-backdrop="1"]:not(dialog) {
+        background-color: rgba(0, 0, 0, var(--abw-backdrop-alpha, 0.42)) !important;
+      }
+    `;
+    root.appendChild(style);
+  };
+  const abwNeutralizeBackdropScrim = () => {
+    if (abwAutoDownload || !abwIsWrikeHost() || !abwIsTopFrame || document.hidden || !document.body) {
+      return;
+    }
+    const vw = window.innerWidth || document.documentElement?.clientWidth || 0;
+    const vh = window.innerHeight || document.documentElement?.clientHeight || 0;
+    if (vw < 300 || vh < 200) return;
+
+    const parseTintedColor = (color, opacityFactor = 1) => {
+      const match = String(color || "").match(
+        /rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)(?:[\s,/]+([\d.]+%?))?\s*\)/i
+      );
+      if (!match) return null;
+      let alpha = 1;
+      if (match[4] !== undefined) {
+        alpha = match[4].endsWith("%") ? parseFloat(match[4]) / 100 : Number(match[4]);
+      }
+      const effectiveAlpha = alpha * opacityFactor;
+      if (!(effectiveAlpha > 0.05 && effectiveAlpha < 0.94)) return null;
+      const r = Number(match[1]);
+      const g = Number(match[2]);
+      const b = Number(match[3]);
+      const spread = Math.max(r, g, b) - Math.min(r, g, b);
+      if (spread < 6) return null;
+      return opacityFactor < 0.94 && alpha >= 0.94 ? 1 : alpha;
+    };
+
+    let applied = false;
+    document.querySelectorAll?.("dialog").forEach((dialogEl) => {
+      const rect = dialogEl.getBoundingClientRect?.();
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
+      const backdropStyle = window.getComputedStyle?.(dialogEl, "::backdrop");
+      const alpha = parseTintedColor(backdropStyle?.backgroundColor);
+      if (alpha !== null) {
+        abwEnsureNeutralBackdropStyle();
+        dialogEl.dataset.abwNeutralBackdrop = "1";
+        dialogEl.style.setProperty("--abw-backdrop-alpha", String(alpha));
+        applied = true;
+      }
+    });
+
+    const overlayCandidates = new Set();
+    for (const [px, py] of [[12, 12], [Math.max(12, vw - 12), 12], [12, Math.max(12, vh - 12)]]) {
+      const stack = document.elementsFromPoint?.(px, py) || [];
+      for (const el of stack) {
+        if (el instanceof Element) overlayCandidates.add(el);
+      }
+    }
+    document
+      .querySelectorAll?.('.cdk-overlay-backdrop, [class*="backdrop" i], [class*="dimmer" i], [class*="scrim" i]')
+      .forEach((el) => overlayCandidates.add(el));
+
+    for (const el of overlayCandidates) {
+      if (el === document.body || el === document.documentElement || el.id === "abw-wrike-corner") {
+        continue;
+      }
+      if (el.matches?.('aside, nav, main, [role="main"], [class*="sidebar" i], [class*="workspace" i]')) {
+        continue;
+      }
+      const rect = el.getBoundingClientRect?.();
+      if (!rect || rect.left > 8 || rect.top > 8 || rect.width < vw * 0.85 || rect.height < vh * 0.85) {
+        continue;
+      }
+      const style = window.getComputedStyle?.(el);
+      if (!style || style.visibility === "hidden" || style.display === "none") continue;
+      const opacity = Number(style.opacity ?? 1);
+      const alpha = parseTintedColor(style.backgroundColor, Number.isFinite(opacity) ? opacity : 1);
+      if (alpha !== null) {
+        abwEnsureNeutralBackdropStyle();
+        el.dataset.abwNeutralBackdrop = "1";
+        el.style.setProperty("--abw-backdrop-alpha", String(alpha));
+        applied = true;
+      }
+    }
+    if (applied) {
+      abwScheduleCornerSync();
+    }
+  };
+  const abwScheduleBackdropNeutralize = () => {
+    if (abwAutoDownload || !abwIsWrikeHost() || !abwIsTopFrame || document.hidden || abwBackdropRafId) return;
+    abwBackdropRafId = window.requestAnimationFrame(() => {
+      abwBackdropRafId = 0;
+      abwNeutralizeBackdropScrim();
+    });
+  };
   const abwEditableSelector = 'textarea, input[type="text"], [contenteditable="true"], [role="textbox"]';
   const abwPendingSpellNodes = new Set();
   const applySpellCheckToNode = (root) => {
@@ -957,14 +1059,11 @@
     apply();
   };
   const scheduleApply = (mutations) => {
-    if (
-      abwIsTopFrame &&
-      abwIsWrikeHost() &&
-      !abwAutoDownload &&
-      !document.hidden &&
-      !document.getElementById("abw-wrike-corner")
-    ) {
-      abwScheduleCornerSync();
+    if (abwIsTopFrame && abwIsWrikeHost() && !abwAutoDownload && !document.hidden) {
+      abwScheduleBackdropNeutralize();
+      if (!document.getElementById("abw-wrike-corner")) {
+        abwScheduleCornerSync();
+      }
     }
     if (Array.isArray(mutations)) {
       for (const mutation of mutations) {
@@ -1835,6 +1934,10 @@
         window.clearTimeout(abwWakeCornerTimer);
         abwWakeCornerTimer = 0;
       }
+      if (abwBackdropRafId) {
+        window.cancelAnimationFrame(abwBackdropRafId);
+        abwBackdropRafId = 0;
+      }
       observer?.disconnect();
       themeObserver?.disconnect();
       abwCornerResizeObserver?.disconnect();
@@ -1907,6 +2010,7 @@
     const handleVisibilityTaskSync = () => {
       if (!document.hidden) {
         abwScheduleTaskAndInbox(80);
+        abwScheduleBackdropNeutralize();
         abwScheduleCornerSync();
         abwScheduleThemeDetect(120);
       }
