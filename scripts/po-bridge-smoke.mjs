@@ -26,7 +26,7 @@ function send(request, callingOrigin = origin) {
   return spawnSync(executable, [callingOrigin], {
     env: { ...process.env, LOCALAPPDATA: root },
     input: Buffer.concat(packets),
-    timeout: 10000,
+    timeout: 30000,
     windowsHide: true,
   });
 }
@@ -40,7 +40,13 @@ function reply(request) {
   return JSON.parse(process.stdout.subarray(4).toString());
 }
 
-assert.equal(send({ action: 'poll' }, 'chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/').status, 1);
+const rejected = send({ action: 'poll' }, 'chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/');
+assert.ifError(rejected.error);
+assert.equal(
+  rejected.status,
+  1,
+  `Expected exit status 1, signal=${rejected.signal}, stderr=${rejected.stderr?.toString()}`,
+);
 assert.deepEqual(reply({ action: 'poll' }), { jobs: [{ id, booking }] });
 const watched = send([{ action: 'watch' }, { action: 'poll', poProgress: true }]);
 assert.ifError(watched.error);

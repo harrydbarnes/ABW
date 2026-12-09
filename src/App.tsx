@@ -1958,7 +1958,11 @@ export function App() {
       topBannerInsetRef.current,
       wrikeSplitRatioRef.current,
     ).catch(() => undefined);
-    await navigateWrikeTab(preferredWrikeUrl(WRIKE_HOME), tabId);
+    try {
+      await navigateWrikeTab(preferredWrikeUrl(WRIKE_HOME), tabId);
+    } catch {
+      await wakeVisibleWrikeTabs();
+    }
     initializedTabIdsRef.current.add(tabId);
     visibleWrikeTabIdsRef.current.add(tabId);
     tabLastActiveAtRef.current.set(tabId, Date.now());

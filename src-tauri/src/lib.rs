@@ -1,6 +1,6 @@
 pub mod po_bridge;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
@@ -363,7 +363,7 @@ struct WrikeTabLayout {
     pane: WrikePane,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum WrikePane {
     Full,
@@ -382,6 +382,10 @@ struct AppState {
     wrike_tabs: Mutex<HashMap<String, Arc<CaptureContext>>>,
     suspended_tabs: Mutex<HashSet<String>>,
     needs_reload_tabs: Mutex<HashSet<String>>,
+    needs_recreate_tabs: Mutex<HashSet<String>>,
+    needs_repaint_tabs: Mutex<HashSet<String>>,
+    recreating_tabs: Mutex<HashSet<String>>,
+    tab_panes: Mutex<HashMap<String, WrikePane>>,
     visible_wrike_tabs: Mutex<HashSet<String>>,
     shown_wrike_tabs: Mutex<HashSet<String>>,
     tracked_paths: Mutex<HashMap<String, PathBuf>>,
@@ -404,6 +408,10 @@ impl Default for AppState {
             wrike_tabs: Mutex::new(HashMap::new()),
             suspended_tabs: Mutex::new(HashSet::new()),
             needs_reload_tabs: Mutex::new(HashSet::new()),
+            needs_recreate_tabs: Mutex::new(HashSet::new()),
+            needs_repaint_tabs: Mutex::new(HashSet::new()),
+            recreating_tabs: Mutex::new(HashSet::new()),
+            tab_panes: Mutex::new(HashMap::new()),
             visible_wrike_tabs: Mutex::new(HashSet::new()),
             shown_wrike_tabs: Mutex::new(HashSet::new()),
             tracked_paths: Mutex::new(HashMap::new()),
@@ -426,6 +434,7 @@ impl Default for AppState {
 struct CaptureContext {
     tab_id: String,
     po_generation: AtomicU64,
+    recovery_attempts: AtomicU32,
     po_request_id: Mutex<Option<Uuid>>,
     task_open_timing: Mutex<TaskOpenTiming>,
     pending: Mutex<HashMap<PathBuf, PendingDownload>>,
@@ -444,6 +453,7 @@ impl CaptureContext {
         Self {
             tab_id: tab_id.to_owned(),
             po_generation: AtomicU64::new(0),
+            recovery_attempts: AtomicU32::new(0),
             po_request_id: Mutex::new(None),
             task_open_timing: Mutex::default(),
             pending: Mutex::new(HashMap::new()),
@@ -465,7 +475,7 @@ struct TaskOpenTiming {
     last_ms: Option<u64>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct NavigationHistory {
     entries: Vec<String>,
     position: usize,
@@ -1582,47 +1592,362 @@ fn set_native_memory_target_level(webview: &Webview, low: bool) {
 #[cfg(not(windows))]
 fn set_native_memory_target_level(_webview: &Webview, _low: bool) {}
 
+struct RecreateTabSnapshot {
+    history: NavigationHistory,
+    page_title: String,
+    active_task_title: Option<String>,
+    detected_theme: Option<String>,
+}
+
+struct WrikeWebviewLaunch {
+    show: bool,
+    focus: bool,
+    track_open_timing: bool,
+    snapshot: Option<RecreateTabSnapshot>,
+}
+
+struct RecreatingTabGuard<'a> {
+    state: &'a AppState,
+    tab_id: &'a str,
+}
+
+impl Drop for RecreatingTabGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut recreating) = self.state.recreating_tabs.lock() {
+            recreating.remove(self.tab_id);
+        }
+    }
+}
+
+fn resolved_tab_recovery_url(state: &AppState, tab_id: &str) -> Option<Url> {
+    if let Some(context) = find_wrike_context(state, tab_id) {
+        if let Some(url) = context
+            .page_url
+            .lock()
+            .ok()
+            .and_then(|url| url.clone())
+            .and_then(|raw| Url::parse(&raw).ok())
+            .filter(|parsed| parsed.scheme() == "https" && is_safe_remote_destination(parsed))
+        {
+            return Some(url);
+        }
+        if let Some(url) = context
+            .history
+            .lock()
+            .ok()
+            .and_then(|history| history.entries.get(history.position).cloned())
+            .and_then(|raw| Url::parse(&raw).ok())
+            .filter(|parsed| parsed.scheme() == "https" && is_safe_remote_destination(parsed))
+        {
+            return Some(url);
+        }
+    }
+    Url::parse("https://www.wrike.com/workspace.htm").ok()
+}
+
+fn recreate_wrike_tab(
+    app: &AppHandle,
+    state: &AppState,
+    tab_id: &str,
+    override_url: Option<&str>,
+    focus: bool,
+    track_open_timing: bool,
+) -> Result<(), String> {
+    if let Ok(mut recreating) = state.recreating_tabs.lock() {
+        if !recreating.insert(tab_id.to_owned()) {
+            return Ok(());
+        }
+    }
+    let _guard = RecreatingTabGuard { state, tab_id };
+
+    let parsed = if let Some(raw) = override_url {
+        let candidate = Url::parse(raw).map_err(|error| format!("Invalid Wrike URL: {error}"))?;
+        if !is_safe_remote_destination(&candidate) {
+            return Err("Only HTTPS or about:blank URLs may be opened inside ABW.".into());
+        }
+        candidate
+    } else {
+        resolved_tab_recovery_url(state, tab_id)
+            .ok_or_else(|| "Unable to determine a valid Wrike recovery URL.".to_owned())?
+    };
+
+    let snapshot = find_wrike_context(state, tab_id).map(|context| {
+        let mut history = context
+            .history
+            .lock()
+            .map(|stored| stored.clone())
+            .unwrap_or_else(|_| NavigationHistory::new(parsed.as_str()));
+        if override_url.is_some() {
+            history.record(parsed.as_str());
+        }
+        RecreateTabSnapshot {
+            history,
+            page_title: context
+                .page_title
+                .lock()
+                .map(|title| title.clone())
+                .unwrap_or_default(),
+            active_task_title: context
+                .active_task_title
+                .lock()
+                .ok()
+                .and_then(|title| title.clone()),
+            detected_theme: context
+                .detected_theme
+                .lock()
+                .ok()
+                .and_then(|theme| theme.clone()),
+        }
+    });
+
+    if let Ok(mut suspended) = state.suspended_tabs.lock() {
+        suspended.remove(tab_id);
+    }
+    if let Ok(mut needs_reload) = state.needs_reload_tabs.lock() {
+        needs_reload.remove(tab_id);
+    }
+    if let Ok(mut needs_recreate) = state.needs_recreate_tabs.lock() {
+        needs_recreate.remove(tab_id);
+    }
+    if let Ok(mut needs_repaint) = state.needs_repaint_tabs.lock() {
+        needs_repaint.remove(tab_id);
+    }
+    if let Ok(mut shown) = state.shown_wrike_tabs.lock() {
+        shown.remove(tab_id);
+    }
+    if let Ok(mut tabs) = state.wrike_tabs.lock() {
+        if let Some(old_context) = tabs.remove(tab_id) {
+            old_context.po_generation.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let label = wrike_tab_label(tab_id)?;
+    if let Some(old_webview) = app.get_webview(&label) {
+        let _ = old_webview.close();
+    }
+    trace_native_event(
+        app,
+        &format!("recreate-webview tab={tab_id} url={}", parsed.as_str()),
+    );
+
+    let webview = match create_and_attach_wrike_webview(
+        app,
+        state,
+        tab_id,
+        parsed,
+        WrikeWebviewLaunch {
+            show: true,
+            focus,
+            track_open_timing,
+            snapshot,
+        },
+    ) {
+        Ok(webview) => webview,
+        Err(error) => {
+            if let Ok(mut needs_recreate) = state.needs_recreate_tabs.lock() {
+                needs_recreate.insert(tab_id.to_owned());
+            }
+            return Err(error);
+        }
+    };
+    if focus {
+        let _ = webview.set_focus();
+    }
+    nudge_native_webview_repaint(app, tab_id, &webview);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn recover_missing_core_if_visible(app: &AppHandle, tab_id: &str, reason: &str) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let is_visible_and_open = !state.main_window_hidden.load(Ordering::SeqCst)
+        && state
+            .visible_wrike_tabs
+            .lock()
+            .is_ok_and(|visible| visible.contains(tab_id));
+    if is_visible_and_open {
+        trace_native_event(
+            app,
+            &format!("recreate-trigger tab={tab_id} reason={reason}"),
+        );
+        let _ = recreate_wrike_tab(app, state.inner(), tab_id, None, false, false);
+    } else if let Ok(mut pending) = state.needs_recreate_tabs.lock() {
+        pending.insert(tab_id.to_owned());
+    }
+}
+
+#[cfg(windows)]
+fn resync_visible_wrike_bounds(app: &AppHandle, tab_id: &str) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let is_visible_and_open = !state.main_window_hidden.load(Ordering::SeqCst)
+        && state
+            .visible_wrike_tabs
+            .lock()
+            .is_ok_and(|visible| visible.contains(tab_id));
+    if !is_visible_and_open {
+        return;
+    }
+    let pane = state
+        .tab_panes
+        .lock()
+        .ok()
+        .and_then(|panes| panes.get(tab_id).copied())
+        .unwrap_or(WrikePane::Full);
+    if let Ok(label) = wrike_tab_label(tab_id) {
+        if let Some(webview) = app.get_webview(&label) {
+            let _ = sync_wrike_bounds(app, &webview, pane);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn trigger_webview_reload_or_recreate(
+    app: &AppHandle,
+    tab_id: &str,
+    webview: &Webview,
+    saved_url: Option<Url>,
+) {
+    let app_handle = app.clone();
+    let owned_tab_id = tab_id.to_owned();
+    let fallback_url = saved_url.as_ref().map(|url| url.as_str().to_owned());
+    let dispatch_res = webview.with_webview(move |platform_webview| unsafe {
+        let controller = platform_webview.controller();
+        let _ = controller.SetIsVisible(true);
+        let com_res = controller.CoreWebView2().and_then(|core| {
+            if let Some(ref target) = fallback_url {
+                let hurl = windows_core::HSTRING::from(target.as_str());
+                core.Navigate(&hurl)
+            } else {
+                core.Reload()
+            }
+        });
+        if com_res.is_err() {
+            let recreate_app = app_handle.clone();
+            let recreate_tab_id = owned_tab_id.clone();
+            let recreate_url = fallback_url.clone();
+            let _ = app_handle.run_on_main_thread(move || {
+                if let Some(state) = recreate_app.try_state::<AppState>() {
+                    let _ = recreate_wrike_tab(
+                        &recreate_app,
+                        state.inner(),
+                        &recreate_tab_id,
+                        recreate_url.as_deref(),
+                        false,
+                        false,
+                    );
+                }
+            });
+        }
+    });
+    if dispatch_res.is_err() {
+        if let Some(state) = app.try_state::<AppState>() {
+            let _ = recreate_wrike_tab(
+                app,
+                state.inner(),
+                tab_id,
+                saved_url.as_ref().map(Url::as_str),
+                false,
+                false,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn trigger_webview_reload_or_recreate(
+    app: &AppHandle,
+    tab_id: &str,
+    webview: &Webview,
+    saved_url: Option<Url>,
+) {
+    let res = if let Some(ref url) = saved_url {
+        webview.navigate(url.clone())
+    } else {
+        webview.reload()
+    };
+    if res.is_err() {
+        if let Some(state) = app.try_state::<AppState>() {
+            let _ = recreate_wrike_tab(
+                app,
+                state.inner(),
+                tab_id,
+                saved_url.as_ref().map(Url::as_str),
+                false,
+                false,
+            );
+        }
+    }
+}
+
 #[cfg(windows)]
 fn nudge_native_webview_repaint(app: &AppHandle, tab_id: &str, webview: &Webview) {
     let app_handle = app.clone();
     let owned_tab_id = tab_id.to_owned();
-    let _ = webview.with_webview(move |platform_webview| unsafe {
+    let app_on_err = app.clone();
+    let tab_on_err = tab_id.to_owned();
+    let dispatch_res = webview.with_webview(move |platform_webview| unsafe {
         let controller = platform_webview.controller();
+        let _ = controller.SetIsVisible(true);
+        if controller.CoreWebView2().is_err() {
+            let recreate_app = app_handle.clone();
+            let recreate_tab_id = owned_tab_id.clone();
+            let _ = app_handle.run_on_main_thread(move || {
+                recover_missing_core_if_visible(&recreate_app, &recreate_tab_id, "missing-core");
+            });
+            return;
+        }
         let mut bounds = std::mem::zeroed();
-        if controller.Bounds(&mut bounds).is_ok() && (bounds.right - bounds.left) > 2 {
-            let mut nudged = bounds;
-            nudged.right -= 1;
-            if controller.SetBounds(nudged).is_ok() {
-                tauri::async_runtime::spawn(async move {
-                    let _ = tauri::async_runtime::spawn_blocking(|| {
-                        std::thread::sleep(std::time::Duration::from_millis(60));
-                    })
-                    .await;
-                    let restore_app = app_handle.clone();
-                    let _ = app_handle.run_on_main_thread(move || {
-                        if let Ok(label) = wrike_tab_label(&owned_tab_id) {
-                            if let Some(wv) = restore_app.get_webview(&label) {
-                                let _ = wv.with_webview(move |pw| {
-                                    let controller = pw.controller();
-                                    let mut current = std::mem::zeroed();
-                                    if controller.Bounds(&mut current).is_ok()
-                                        && current.left == nudged.left
-                                        && current.top == nudged.top
-                                        && current.right == nudged.right
-                                        && current.bottom == nudged.bottom
-                                    {
-                                        let _ = controller.SetBounds(bounds);
-                                    }
-                                    let _ = controller.NotifyParentWindowPositionChanged();
-                                });
-                            }
-                        }
-                    });
+        if controller.Bounds(&mut bounds).is_ok() {
+            let width = bounds.right - bounds.left;
+            let height = bounds.bottom - bounds.top;
+            if bounds.left < 0 || width <= 2 || height <= 2 {
+                let resync_app = app_handle.clone();
+                let resync_tab_id = owned_tab_id.clone();
+                let _ = app_handle.run_on_main_thread(move || {
+                    resync_visible_wrike_bounds(&resync_app, &resync_tab_id);
                 });
+            } else {
+                let mut nudged = bounds;
+                nudged.right -= 1;
+                if controller.SetBounds(nudged).is_ok() {
+                    tauri::async_runtime::spawn(async move {
+                        let _ = tauri::async_runtime::spawn_blocking(|| {
+                            std::thread::sleep(std::time::Duration::from_millis(60));
+                        })
+                        .await;
+                        let restore_app = app_handle.clone();
+                        let _ = app_handle.run_on_main_thread(move || {
+                            if let Ok(label) = wrike_tab_label(&owned_tab_id) {
+                                if let Some(wv) = restore_app.get_webview(&label) {
+                                    let _ = wv.with_webview(move |pw| {
+                                        let controller = pw.controller();
+                                        let mut current = std::mem::zeroed();
+                                        if controller.Bounds(&mut current).is_ok()
+                                            && current.left == nudged.left
+                                            && current.top == nudged.top
+                                            && current.right == nudged.right
+                                            && current.bottom == nudged.bottom
+                                        {
+                                            let _ = controller.SetBounds(bounds);
+                                        }
+                                        let _ = controller.NotifyParentWindowPositionChanged();
+                                    });
+                                }
+                            }
+                        });
+                    });
+                }
             }
         }
         let _ = controller.NotifyParentWindowPositionChanged();
     });
+    if dispatch_res.is_err() {
+        recover_missing_core_if_visible(&app_on_err, &tab_on_err, "with-webview-error");
+    }
 }
 
 #[cfg(not(windows))]
@@ -1687,10 +2012,10 @@ fn install_native_webview_handlers(app: &AppHandle, tab_id: &str, webview: &Webv
             if let Some(args) = args {
                 let _ = args.ProcessFailedKind(&mut kind);
             }
+            let needs_recreate = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
             let needs_reload = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
                 || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED
-                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
-                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE;
             let gpu_exited = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED;
             if let Some(state) = app_inner.try_state::<AppState>() {
                 let is_visible_and_open = !state.main_window_hidden.load(Ordering::SeqCst)
@@ -1698,20 +2023,121 @@ fn install_native_webview_handlers(app: &AppHandle, tab_id: &str, webview: &Webv
                         .visible_wrike_tabs
                         .lock()
                         .is_ok_and(|visible| visible.contains(&tab_inner));
-                if needs_reload {
-                    if is_visible_and_open {
-                        if let Some(core_webview) = sender {
-                            let _ = core_webview.Reload();
-                        }
-                    } else if let Ok(mut pending_reload) = state.needs_reload_tabs.lock() {
-                        pending_reload.insert(tab_inner.clone());
+                if needs_recreate {
+                    if let Ok(mut pending_recreate) = state.needs_recreate_tabs.lock() {
+                        pending_recreate.insert(tab_inner.clone());
                     }
-                } else if gpu_exited && is_visible_and_open {
-                    if let Ok(label) = wrike_tab_label(&tab_inner) {
-                        if let Some(wv) = app_inner.get_webview(&label) {
-                            nudge_native_webview_repaint(&app_inner, &tab_inner, &wv);
-                            let _ = wv.eval("window.__abwOnWrikeWake?.();");
+                    if is_visible_and_open {
+                        let recreate_app = app_inner.clone();
+                        let recreate_tab = tab_inner.clone();
+                        let _ = app_inner.run_on_main_thread(move || {
+                            if let Some(st) = recreate_app.try_state::<AppState>() {
+                                let still_visible = !st.main_window_hidden.load(Ordering::SeqCst)
+                                    && st
+                                        .visible_wrike_tabs
+                                        .lock()
+                                        .is_ok_and(|visible| visible.contains(&recreate_tab));
+                                if still_visible {
+                                    if let Ok(mut pending) = st.needs_recreate_tabs.lock() {
+                                        pending.remove(&recreate_tab);
+                                    }
+                                    trace_native_event(
+                                        &recreate_app,
+                                        &format!("process-failed-recreate tab={recreate_tab}"),
+                                    );
+                                    let _ = recreate_wrike_tab(
+                                        &recreate_app,
+                                        st.inner(),
+                                        &recreate_tab,
+                                        None,
+                                        false,
+                                        false,
+                                    );
+                                }
+                            }
+                        });
+                    }
+                } else if needs_reload {
+                    if is_visible_and_open {
+                        let reload_ok = sender
+                            .as_ref()
+                            .is_some_and(|core_webview| core_webview.Reload().is_ok());
+                        let verify_app = app_inner.clone();
+                        let verify_tab = tab_inner.clone();
+                        let _ = app_inner.run_on_main_thread(move || {
+                            let Some(st) = verify_app.try_state::<AppState>() else {
+                                return;
+                            };
+                            if !reload_ok {
+                                trace_native_event(
+                                    &verify_app,
+                                    &format!("process-failed-reload-err tab={verify_tab}"),
+                                );
+                                let _ = recreate_wrike_tab(
+                                    &verify_app,
+                                    st.inner(),
+                                    &verify_tab,
+                                    None,
+                                    false,
+                                    false,
+                                );
+                            } else if let Some(context) =
+                                find_wrike_context(st.inner(), &verify_tab)
+                            {
+                                context.recovery_attempts.fetch_add(1, Ordering::SeqCst);
+                                schedule_delayed_wrike_health_probe(
+                                    &verify_app,
+                                    &verify_tab,
+                                    &context,
+                                    2500,
+                                );
+                            }
+                        });
+                    } else {
+                        let already_pending =
+                            state
+                                .needs_reload_tabs
+                                .lock()
+                                .is_ok_and(|mut pending_reload| {
+                                    !pending_reload.insert(tab_inner.clone())
+                                });
+                        if already_pending {
+                            if let Ok(mut pending_recreate) = state.needs_recreate_tabs.lock() {
+                                pending_recreate.insert(tab_inner.clone());
+                            }
                         }
+                    }
+                } else if gpu_exited {
+                    if let Ok(mut pending_repaint) = state.needs_repaint_tabs.lock() {
+                        pending_repaint.insert(tab_inner.clone());
+                    }
+                    if is_visible_and_open {
+                        let repaint_app = app_inner.clone();
+                        let repaint_tab = tab_inner.clone();
+                        let _ = app_inner.run_on_main_thread(move || {
+                            let Some(st) = repaint_app.try_state::<AppState>() else {
+                                return;
+                            };
+                            if let Ok(mut pending_repaint) = st.needs_repaint_tabs.lock() {
+                                pending_repaint.remove(&repaint_tab);
+                            }
+                            if let Ok(label) = wrike_tab_label(&repaint_tab) {
+                                if let Some(wv) = repaint_app.get_webview(&label) {
+                                    nudge_native_webview_repaint(&repaint_app, &repaint_tab, &wv);
+                                    let _ = wv.eval("window.__abwOnWrikeWake?.();");
+                                    if let Some(context) =
+                                        find_wrike_context(st.inner(), &repaint_tab)
+                                    {
+                                        schedule_delayed_wrike_health_probe(
+                                            &repaint_app,
+                                            &repaint_tab,
+                                            &context,
+                                            600,
+                                        );
+                                    }
+                                }
+                            }
+                        });
                     }
                 }
             }
@@ -1724,6 +2150,55 @@ fn install_native_webview_handlers(app: &AppHandle, tab_id: &str, webview: &Webv
 
 #[cfg(not(windows))]
 fn install_native_webview_handlers(_app: &AppHandle, _tab_id: &str, _webview: &Webview) {}
+
+fn schedule_delayed_wrike_health_probe(
+    app: &AppHandle,
+    tab_id: &str,
+    context: &Arc<CaptureContext>,
+    delay_ms: u64,
+) {
+    let app_clone = app.clone();
+    let owned_tab_id = tab_id.to_owned();
+    let expected_context = Arc::clone(context);
+    tauri::async_runtime::spawn(async move {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        })
+        .await;
+        let check_app = app_clone.clone();
+        let _ = app_clone.run_on_main_thread(move || {
+            let Some(state) = check_app.try_state::<AppState>() else {
+                return;
+            };
+            if state.main_window_hidden.load(Ordering::SeqCst)
+                || !state
+                    .visible_wrike_tabs
+                    .lock()
+                    .is_ok_and(|visible| visible.contains(&owned_tab_id))
+            {
+                return;
+            }
+            let Some(current_context) = find_wrike_context(state.inner(), &owned_tab_id) else {
+                return;
+            };
+            if !Arc::ptr_eq(&current_context, &expected_context) {
+                return;
+            }
+            let Ok(label) = wrike_tab_label(&owned_tab_id) else {
+                return;
+            };
+            if let Some(webview) = check_app.get_webview(&label) {
+                schedule_wrike_wake_health_probe(
+                    &check_app,
+                    state.inner(),
+                    &owned_tab_id,
+                    &webview,
+                    true,
+                );
+            }
+        });
+    });
+}
 
 fn recover_blank_wrike_tab_on_main(app: &AppHandle, tab_id: &str, reason: &str) {
     let Some(state) = app.try_state::<AppState>() else {
@@ -1738,38 +2213,48 @@ fn recover_blank_wrike_tab_on_main(app: &AppHandle, tab_id: &str, reason: &str) 
         return;
     }
     let Some(context) = find_wrike_context(state.inner(), tab_id) else {
+        let _ = recreate_wrike_tab(app, state.inner(), tab_id, None, false, false);
         return;
     };
+    let attempts = context.recovery_attempts.load(Ordering::SeqCst);
+    let immediate_recreate = attempts >= 1
+        || matches!(
+            reason,
+            "eval-error" | "missing-core" | "process-exited" | "stuck-loading" | "script-error"
+        );
+    if immediate_recreate {
+        trace_native_event(
+            app,
+            &format!("auto-recreate tab={tab_id} reason={reason} attempts={attempts}"),
+        );
+        let _ = recreate_wrike_tab(app, state.inner(), tab_id, None, false, false);
+        return;
+    }
     let now = std::time::Instant::now();
     if let Ok(mut last_reload) = context.last_auto_reload_at.lock() {
         if last_reload
-            .is_some_and(|prev| now.duration_since(prev) < std::time::Duration::from_secs(12))
+            .is_some_and(|prev| now.duration_since(prev) < std::time::Duration::from_secs(6))
         {
             return;
         }
         *last_reload = Some(now);
     }
+    context.recovery_attempts.fetch_add(1, Ordering::SeqCst);
     let Ok(label) = wrike_tab_label(tab_id) else {
         return;
     };
     let Some(webview) = app.get_webview(&label) else {
+        let _ = recreate_wrike_tab(app, state.inner(), tab_id, None, false, false);
         return;
     };
     trace_native_event(app, &format!("auto-recover tab={tab_id} reason={reason}"));
-    if reason == "blank-url" {
-        if let Some(saved_url) = context
-            .page_url
-            .lock()
-            .ok()
-            .and_then(|url| url.clone())
-            .and_then(|url| Url::parse(&url).ok())
-            .filter(is_safe_remote_destination)
-        {
-            let _ = webview.navigate(saved_url);
-            return;
-        }
-    }
-    let _ = webview.reload();
+    let saved_url = if reason == "blank-url" {
+        resolved_tab_recovery_url(state.inner(), tab_id)
+    } else {
+        None
+    };
+    trigger_webview_reload_or_recreate(app, tab_id, &webview, saved_url);
+    schedule_delayed_wrike_health_probe(app, tab_id, &context, 3000);
 }
 
 fn schedule_wrike_wake_health_probe(
@@ -1800,13 +2285,32 @@ fn schedule_wrike_wake_health_probe(
         *last_probe = Some(now);
     }
     const HEALTH_SCRIPT: &str = r#"(() => {
-      const href = String(location.href || "");
-      if (!/^https?:/i.test(href)) return "blank-url";
-      if (document.readyState !== "complete") return "loading";
-      if (!document.body) return "no-body";
-      const textLen = (document.body.innerText || "").trim().length;
-      if (textLen === 0 && (document.body.childElementCount || 0) <= 1) return "blank-dom";
-      return typeof window.__abwOnWrikeWake === "function" ? "ok" : "missing-hook";
+      try {
+        const href = String(location.href || "");
+        if (!/^https?:/i.test(href)) return "blank-url";
+        const body = document.body;
+        const textLen = body ? (body.innerText || "").trim().length : 0;
+        if (document.readyState !== "complete") {
+          if (textLen > 0) return "ok";
+          window.__abwLoadingSince = window.__abwLoadingSince || Date.now();
+          return Date.now() - window.__abwLoadingSince >= 10000 ? "stuck-loading" : "loading";
+        }
+        if (!body) return "no-body";
+        if (textLen === 0) {
+          const rect = body.getBoundingClientRect ? body.getBoundingClientRect() : null;
+          if (!rect || rect.width === 0 || rect.height === 0) return "blank-dom";
+          const hasVisualNode = Array.from(body.querySelectorAll("canvas,svg,img,iframe,input,button,[role]"))
+            .some((el) => {
+              const r = el.getBoundingClientRect();
+              return r.width > 8 && r.height > 8;
+            });
+          if (!hasVisualNode) return "blank-dom";
+        }
+        delete window.__abwLoadingSince;
+        return typeof window.__abwOnWrikeWake === "function" ? "ok" : "missing-hook";
+      } catch {
+        return "script-error";
+      }
     })()"#;
     let (tx, rx) = std::sync::mpsc::channel();
     if webview
@@ -1820,17 +2324,28 @@ fn schedule_wrike_wake_health_probe(
     }
     let app_clone = app.clone();
     let owned_tab_id = tab_id.to_owned();
+    let expected_context = Arc::clone(&context);
     tauri::async_runtime::spawn(async move {
         let probe = tauri::async_runtime::spawn_blocking(move || {
-            rx.recv_timeout(std::time::Duration::from_millis(900))
+            rx.recv_timeout(std::time::Duration::from_millis(1500))
         })
         .await
         .ok()
         .and_then(|res| res.ok());
         let recover_app = app_clone.clone();
         let _ = app_clone.run_on_main_thread(move || {
+            let Some(state) = recover_app.try_state::<AppState>() else {
+                return;
+            };
+            let Some(current_context) = find_wrike_context(state.inner(), &owned_tab_id) else {
+                return;
+            };
+            if !Arc::ptr_eq(&current_context, &expected_context) {
+                return;
+            }
             match probe.as_deref().map(|s| s.trim().trim_matches('"')) {
                 Some("ok") => {
+                    current_context.recovery_attempts.store(0, Ordering::SeqCst);
                     if should_nudge_on_ok {
                         if let Ok(label) = wrike_tab_label(&owned_tab_id) {
                             if let Some(wv) = recover_app.get_webview(&label) {
@@ -1839,7 +2354,14 @@ fn schedule_wrike_wake_health_probe(
                         }
                     }
                 }
-                Some("loading") => {}
+                Some("loading") => {
+                    schedule_delayed_wrike_health_probe(
+                        &recover_app,
+                        &owned_tab_id,
+                        &expected_context,
+                        3000,
+                    );
+                }
                 Some(reason) => {
                     recover_blank_wrike_tab_on_main(&recover_app, &owned_tab_id, reason);
                 }
@@ -1860,12 +2382,25 @@ fn wake_wrike_tab(
     probe_health: bool,
     force_nudge: bool,
 ) -> Result<(), String> {
+    let needs_recreate = state
+        .needs_recreate_tabs
+        .lock()
+        .is_ok_and(|mut tabs| tabs.remove(tab_id));
+    let failed_recovery_before = find_wrike_context(state, tab_id)
+        .is_some_and(|context| context.recovery_attempts.load(Ordering::SeqCst) > 0);
+    if needs_recreate || (force_nudge && failed_recovery_before) {
+        return recreate_wrike_tab(app, state, tab_id, None, focus, false);
+    }
     let was_suspended = state
         .suspended_tabs
         .lock()
         .is_ok_and(|mut suspended| suspended.remove(tab_id));
     let needs_reload = state
         .needs_reload_tabs
+        .lock()
+        .is_ok_and(|mut tabs| tabs.remove(tab_id));
+    let needs_repaint = state
+        .needs_repaint_tabs
         .lock()
         .is_ok_and(|mut tabs| tabs.remove(tab_id));
     if let Ok(mut visible) = state.visible_wrike_tabs.lock() {
@@ -1881,11 +2416,17 @@ fn wake_wrike_tab(
     webview
         .show()
         .map_err(|error| format!("Unable to display the Wrike workspace: {error}"))?;
-    if was_suspended || !was_shown || force_nudge {
+    if was_suspended || !was_shown || force_nudge || needs_repaint {
         nudge_native_webview_repaint(app, tab_id, webview);
     }
     if needs_reload {
-        let _ = webview.reload();
+        if let Some(context) = find_wrike_context(state, tab_id) {
+            context.recovery_attempts.fetch_add(1, Ordering::SeqCst);
+            trigger_webview_reload_or_recreate(app, tab_id, webview, None);
+            schedule_delayed_wrike_health_probe(app, tab_id, &context, 3000);
+        } else {
+            trigger_webview_reload_or_recreate(app, tab_id, webview, None);
+        }
     }
     if focus {
         webview.set_focus().map_err(|error| error.to_string())?;
@@ -1904,7 +2445,13 @@ fn wake_wrike_tab(
         "window.__abwHidePreviewLoading?.(); window.__abwOnWrikeWake?.(); window.__abwDetectWrikeTheme?.();",
     );
     if probe_health && !needs_reload {
-        schedule_wrike_wake_health_probe(app, state, tab_id, webview, was_suspended || force_nudge);
+        schedule_wrike_wake_health_probe(
+            app,
+            state,
+            tab_id,
+            webview,
+            was_suspended || force_nudge || needs_repaint,
+        );
     }
     Ok(())
 }
@@ -2070,6 +2617,11 @@ fn resize_wrike_tabs(
                 visible.insert(layout.tab_id.clone());
             }
         }
+        if let Ok(mut panes) = state.tab_panes.lock() {
+            for layout in &layouts {
+                panes.insert(layout.tab_id.clone(), layout.pane);
+            }
+        }
         for layout in layouts {
             if let Some(webview) = app.get_webview(&wrike_tab_label(&layout.tab_id)?) {
                 sync_wrike_bounds(&app, &webview, layout.pane)?;
@@ -2078,6 +2630,9 @@ fn resize_wrike_tabs(
         return Ok(());
     }
 
+    if let Ok(mut panes) = state.tab_panes.lock() {
+        panes.clear();
+    }
     let tab_ids = state
         .wrike_tabs
         .lock()
@@ -2198,6 +2753,18 @@ fn close_wrike_tab(
     if let Ok(mut needs_reload) = state.needs_reload_tabs.lock() {
         needs_reload.remove(&tab_id);
     }
+    if let Ok(mut needs_recreate) = state.needs_recreate_tabs.lock() {
+        needs_recreate.remove(&tab_id);
+    }
+    if let Ok(mut needs_repaint) = state.needs_repaint_tabs.lock() {
+        needs_repaint.remove(&tab_id);
+    }
+    if let Ok(mut recreating) = state.recreating_tabs.lock() {
+        recreating.remove(&tab_id);
+    }
+    if let Ok(mut panes) = state.tab_panes.lock() {
+        panes.remove(&tab_id);
+    }
     if let Ok(mut visible) = state.visible_wrike_tabs.lock() {
         visible.remove(&tab_id);
     }
@@ -2303,7 +2870,6 @@ fn open_wrike_at(
     navigate_existing: bool,
     show: bool,
 ) -> Result<(), String> {
-    let requested_at = std::time::Instant::now();
     let label = wrike_tab_label(tab_id)?;
     let parsed = Url::parse(destination).map_err(|error| format!("Invalid Wrike URL: {error}"))?;
     if !is_safe_remote_destination(&parsed) {
@@ -2313,39 +2879,123 @@ fn open_wrike_at(
         if !show {
             return Ok(());
         }
+        let needs_recreate = state
+            .needs_recreate_tabs
+            .lock()
+            .is_ok_and(|mut tabs| tabs.remove(tab_id));
+        let failed_recovery_before = find_wrike_context(state, tab_id)
+            .is_some_and(|context| context.recovery_attempts.load(Ordering::SeqCst) > 0);
+        if needs_recreate || failed_recovery_before {
+            return recreate_wrike_tab(
+                app,
+                state,
+                tab_id,
+                navigate_existing.then_some(parsed.as_str()),
+                true,
+                navigate_existing,
+            );
+        }
         if navigate_existing {
             if let Ok(mut needs_reload) = state.needs_reload_tabs.lock() {
                 needs_reload.remove(tab_id);
             }
             if let Some(context) = find_wrike_context(state, tab_id) {
                 if let Ok(mut timing) = context.task_open_timing.lock() {
-                    timing.pending = Some((parsed.clone(), requested_at));
+                    timing.pending = Some((parsed.clone(), std::time::Instant::now()));
                 }
             }
-            webview
-                .navigate(parsed)
-                .map_err(|error| format!("Unable to open the task in Wrike: {error}"))?;
+            #[cfg(windows)]
+            {
+                let nav_app = app.clone();
+                let nav_tab_id = tab_id.to_owned();
+                let nav_dest = parsed.as_str().to_owned();
+                let dispatch_res = webview.with_webview(move |platform_webview| unsafe {
+                    let controller = platform_webview.controller();
+                    let com_res = controller.CoreWebView2().and_then(|core| {
+                        let hurl = windows_core::HSTRING::from(nav_dest.as_str());
+                        core.Navigate(&hurl)
+                    });
+                    if com_res.is_err() {
+                        let recreate_app = nav_app.clone();
+                        let recreate_tab = nav_tab_id.clone();
+                        let recreate_dest = nav_dest.clone();
+                        let _ = nav_app.run_on_main_thread(move || {
+                            if let Some(st) = recreate_app.try_state::<AppState>() {
+                                let _ = recreate_wrike_tab(
+                                    &recreate_app,
+                                    st.inner(),
+                                    &recreate_tab,
+                                    Some(&recreate_dest),
+                                    true,
+                                    true,
+                                );
+                            }
+                        });
+                    }
+                });
+                if dispatch_res.is_err() {
+                    return recreate_wrike_tab(
+                        app,
+                        state,
+                        tab_id,
+                        Some(parsed.as_str()),
+                        true,
+                        true,
+                    );
+                }
+            }
+            #[cfg(not(windows))]
+            if webview.navigate(parsed.clone()).is_err() {
+                return recreate_wrike_tab(app, state, tab_id, Some(parsed.as_str()), true, true);
+            }
             if let Some(context) = find_wrike_context(state, tab_id) {
                 record_wrike_navigation(&context, destination);
                 emit_wrike_tab_update(app, &context);
+                schedule_delayed_wrike_health_probe(app, tab_id, &context, 2500);
             }
         }
-        return wake_wrike_tab(
-            app,
-            state,
-            tab_id,
-            &webview,
-            true,
-            !navigate_existing,
-            false,
-        );
+        return wake_wrike_tab(app, state, tab_id, &webview, true, !navigate_existing, true);
     }
 
+    create_and_attach_wrike_webview(
+        app,
+        state,
+        tab_id,
+        parsed,
+        WrikeWebviewLaunch {
+            show,
+            focus: show,
+            track_open_timing: navigate_existing,
+            snapshot: None,
+        },
+    )?;
+    Ok(())
+}
+
+fn create_and_attach_wrike_webview(
+    app: &AppHandle,
+    state: &AppState,
+    tab_id: &str,
+    parsed: Url,
+    launch: WrikeWebviewLaunch,
+) -> Result<Webview, String> {
+    let label = wrike_tab_label(tab_id)?;
+    let destination = parsed.as_str().to_owned();
     let host = app
         .get_window("main")
         .ok_or_else(|| "Unable to locate the ABW application window.".to_owned())?;
-    let (mut content_position, content_size) = wrike_content_geometry(app, WrikePane::Full)?;
-    if !show {
+    let pane = if launch.show {
+        state
+            .tab_panes
+            .lock()
+            .ok()
+            .and_then(|panes| panes.get(tab_id).copied())
+            .unwrap_or(WrikePane::Full)
+    } else {
+        WrikePane::Full
+    };
+    let (mut content_position, content_size) = wrike_content_geometry(app, pane)?;
+    if !launch.show {
         // Native child views sit above the shell, including its HTML dialog.
         content_position.x = -content_size.width;
     }
@@ -2366,10 +3016,26 @@ fn open_wrike_at(
             )
         })
         .unwrap_or_else(|_| (true, true, true, true, "default".to_owned()));
-    let context = Arc::new(CaptureContext::new(tab_id, destination));
-    if navigate_existing {
+    let context = Arc::new(CaptureContext::new(tab_id, &destination));
+    if let Some(snapshot) = launch.snapshot {
+        if let Ok(mut history) = context.history.lock() {
+            *history = snapshot.history;
+        }
+        if !snapshot.page_title.is_empty() {
+            if let Ok(mut page_title) = context.page_title.lock() {
+                *page_title = snapshot.page_title;
+            }
+        }
+        if let Ok(mut active_task_title) = context.active_task_title.lock() {
+            *active_task_title = snapshot.active_task_title;
+        }
+        if let Ok(mut detected_theme) = context.detected_theme.lock() {
+            *detected_theme = snapshot.detected_theme;
+        }
+    }
+    if launch.track_open_timing {
         if let Ok(mut timing) = context.task_open_timing.lock() {
-            timing.pending = Some((parsed.clone(), requested_at));
+            timing.pending = Some((parsed.clone(), std::time::Instant::now()));
         }
     }
     let title_context = Arc::clone(&context);
@@ -2386,11 +3052,11 @@ fn open_wrike_at(
         tabs.insert(tab_id.to_owned(), Arc::clone(&context));
     }
     if let Ok(mut latest) = context.page_url.lock() {
-        *latest = Some(destination.to_owned());
+        *latest = Some(destination);
     }
 
     let builder = WebviewBuilder::new(label, WebviewUrl::External(parsed))
-        .focused(show)
+        .focused(launch.focus)
         .zoom_hotkeys_enabled(true)
         .initialization_script(if custom_context_menu {
             "window.__abwCustomContextMenuEnabled = true;"
@@ -2768,6 +3434,9 @@ fn open_wrike_at(
             if matches!(payload.event(), PageLoadEvent::Started) {
                 set_title_loading(&load_context, true);
             } else if matches!(payload.event(), PageLoadEvent::Finished) {
+                if payload.url().scheme() == "https" {
+                    load_context.recovery_attempts.store(0, Ordering::SeqCst);
+                }
                 let has_title = load_context
                     .page_title
                     .lock()
@@ -2811,7 +3480,7 @@ fn open_wrike_at(
         }
     };
     install_native_webview_handlers(app, tab_id, &webview);
-    if show {
+    if launch.show {
         if let Ok(mut visible) = state.visible_wrike_tabs.lock() {
             visible.insert(tab_id.to_owned());
         }
@@ -2824,7 +3493,7 @@ fn open_wrike_at(
             .map_err(|error| format!("Unable to hide the Wrike workspace: {error}"))?;
     }
     emit_wrike_tab_update(app, &context);
-    Ok(())
+    Ok(webview)
 }
 
 fn wrike_content_geometry(

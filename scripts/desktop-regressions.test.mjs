@@ -740,6 +740,21 @@ test('wake recovery resumes visible WebViews, installs ProcessFailed recovery, a
   assert.match(source, /!document\.getElementById\("abw-wrike-corner"\)\s*\)\s*\{\s*abwScheduleCornerSync\(\);/);
   assert.match(source, /scheduleFullBootCornerSync[\s\S]*4200/);
   assert.match(native, /window\.__abwOnWrikeWake\?\.\(\);\s*window\.__abwDetectWrikeTheme\?\.\(true\)/);
+  assert.match(native, /fn recreate_wrike_tab\(/);
+  assert.match(native, /fn create_and_attach_wrike_webview\(/);
+  assert.match(native, /fn schedule_delayed_wrike_health_probe\(/);
+  assert.match(native, /let needs_recreate = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;/);
+  assert.match(native, /needs_recreate_tabs/);
+  assert.match(native, /needs_repaint_tabs/);
+  assert.match(native, /stuck-loading/);
+  assert.match(native, /SetIsVisible\(true\)/);
+  assert.match(native, /CoreWebView2\(\)\.is_err\(\)/);
+  assert.match(native, /Arc::ptr_eq\(&current_context,\s*&expected_context\)/);
+  assert.match(appSource, /try\s*\{\s*await navigateWrikeTab\(preferredWrikeUrl\(WRIKE_HOME\),\s*tabId\);\s*\}\s*catch\s*\{\s*await wakeVisibleWrikeTabs\(\);\s*\}/);
+
+  const poSmoke = readFileSync(new URL('./po-bridge-smoke.mjs', import.meta.url), 'utf8');
+  assert.match(poSmoke, /timeout:\s*30000/);
+  assert.match(poSmoke, /assert\.ifError\(rejected\.error\)/);
 });
 
 test('task-po adds a "To Me" button with "To You!" tooltip next to Assignee and assigns within team', () => {
