@@ -2523,14 +2523,47 @@
     };
     window.addEventListener("blur", handleWindowBlur);
     const isLikelyOpenInterstitialPage = () =>
-      /open(?:\.htm|-in-app)/i.test(window.location.pathname) ||
+      /open(?:\.htm|-in-app)|\/electron-app\/redirect\.html/i.test(window.location.pathname) ||
       /opening a link in wrike/i.test(document.title || "");
     const isWrikeOpenInterstitial = () =>
       isLikelyOpenInterstitialPage() ||
       /opening a link in wrike app/i.test(document.body?.innerText || "");
     let openHtmHandled = false;
+    const resolveInterstitialWebUrl = () => {
+      if (!/\/electron-app\/redirect\.html/i.test(window.location.pathname)) {
+        return null;
+      }
+      try {
+        let raw = new URLSearchParams(window.location.search).get("originalUrl");
+        if (!raw) return null;
+        if (!/^https?:/i.test(raw)) {
+          raw = decodeURIComponent(raw);
+        }
+        const resolved = new URL(raw, window.location.href);
+        const host = resolved.hostname.toLowerCase();
+        if (
+          resolved.protocol !== "https:" ||
+          (host !== "wrike.com" && !host.endsWith(".wrike.com"))
+        ) {
+          return null;
+        }
+        if (resolved.searchParams.has("noredirect")) {
+          return null;
+        }
+        const joiner = resolved.search ? "&" : "?";
+        return `${resolved.origin}${resolved.pathname}${resolved.search}${joiner}noredirect${resolved.hash}`;
+      } catch {
+        return null;
+      }
+    };
     const clickBrowserLink = () => {
       if (openHtmHandled || !isWrikeOpenInterstitial()) return false;
+      const directWebUrl = resolveInterstitialWebUrl();
+      if (directWebUrl) {
+        openHtmHandled = true;
+        window.location.replace(directWebUrl);
+        return true;
+      }
       const candidates = Array.from(document.querySelectorAll('a[href], button, [role="link"]'));
       const browserLink = candidates.find((el) => {
         const href = (el.getAttribute?.("href") || "").toLowerCase();
@@ -2539,6 +2572,7 @@
         return (
           text.includes("open this link in your browser") ||
           text.includes("in your browser") ||
+          href.includes("noredirect") ||
           href.includes("workspace.htm") ||
           href.includes("forceweb") ||
           href.includes("openinbrowser")

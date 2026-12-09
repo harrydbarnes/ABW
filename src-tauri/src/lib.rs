@@ -1341,6 +1341,86 @@ async fn reset_app(app: AppHandle) -> Result<Settings, String> {
     .map_err(|error| format!("Unable to reset ABW: {error}"))?
 }
 
+fn percent_decode_once(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Some(byte) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                .ok()
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+}
+
+fn is_wrike_redirect_interstitial(url: &Url) -> bool {
+    is_https_wrike_url(url)
+        && url
+            .path()
+            .eq_ignore_ascii_case("/frontend/electron-app/redirect.html")
+}
+
+fn is_wrike_open_interstitial_path(path: &str) -> bool {
+    path == "/open.htm" || path == "/openworkspace.htm"
+}
+
+fn append_noredirect_param(url: &mut Url) {
+    if !url.query_pairs().any(|(key, _)| key == "noredirect") {
+        url.query_pairs_mut().append_key_only("noredirect");
+    }
+}
+
+fn unwrap_wrike_redirect_url(url: &Url) -> Option<Url> {
+    let mut current = url.clone();
+    for _ in 0..3 {
+        if !is_wrike_redirect_interstitial(&current) {
+            return Some(current);
+        }
+        let raw = current
+            .query_pairs()
+            .find_map(|(key, value)| (key == "originalUrl").then(|| value.into_owned()))?;
+        let candidate = Url::parse(&raw)
+            .ok()
+            .or_else(|| Url::parse(&percent_decode_once(&raw)).ok())
+            .filter(is_https_wrike_url)?;
+        current = candidate;
+    }
+    (!is_wrike_redirect_interstitial(&current)).then_some(current)
+}
+
+fn rewrite_wrike_interstitial_url(url: &Url) -> Option<Url> {
+    if !is_https_wrike_url(url) {
+        return None;
+    }
+    if is_wrike_redirect_interstitial(url) {
+        let mut target = unwrap_wrike_redirect_url(url)?;
+        if target.query_pairs().any(|(key, _)| key == "noredirect") {
+            return None;
+        }
+        if is_wrike_open_interstitial_path(target.path()) {
+            append_noredirect_param(&mut target);
+        }
+        return Some(target);
+    }
+    if is_wrike_open_interstitial_path(url.path())
+        && !url.query_pairs().any(|(key, _)| key == "noredirect")
+    {
+        let mut target = url.clone();
+        append_noredirect_param(&mut target);
+        return Some(target);
+    }
+    None
+}
+
 fn parse_wrike_deep_link(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1353,13 +1433,18 @@ fn parse_wrike_deep_link(raw: &str) -> Option<String> {
         _ => trimmed.to_owned(),
     };
     let mut parsed = Url::parse(&normalized).ok()?;
-    if !is_https_wrike_url(&parsed)
-        || (parsed.path() != "/open.htm" && !parsed.path().ends_with("/workspace.htm"))
+    if !is_https_wrike_url(&parsed) {
+        return None;
+    }
+    if is_wrike_redirect_interstitial(&parsed) {
+        parsed = unwrap_wrike_redirect_url(&parsed)?;
+    }
+    if !is_wrike_open_interstitial_path(parsed.path()) && !parsed.path().ends_with("/workspace.htm")
     {
         return None;
     }
-    if parsed.path() == "/open.htm" && !parsed.query_pairs().any(|(key, _)| key == "forceweb") {
-        parsed.query_pairs_mut().append_pair("forceweb", "true");
+    if is_wrike_open_interstitial_path(parsed.path()) {
+        append_noredirect_param(&mut parsed);
     }
     Some(parsed.to_string())
 }
@@ -2963,6 +3048,7 @@ fn open_wrike_at(
     if !is_safe_remote_destination(&parsed) {
         return Err("Only HTTPS or about:blank URLs may be opened inside ABW.".into());
     }
+    let parsed = rewrite_wrike_interstitial_url(&parsed).unwrap_or(parsed);
     if let Some(webview) = app.get_webview(&label) {
         if !show {
             return Ok(());
@@ -3037,7 +3123,7 @@ fn open_wrike_at(
                 return recreate_wrike_tab(app, state, tab_id, Some(parsed.as_str()), true, true);
             }
             if let Some(context) = find_wrike_context(state, tab_id) {
-                record_wrike_navigation(&context, destination);
+                record_wrike_navigation(&context, parsed.as_str());
                 emit_wrike_tab_update(app, &context);
                 schedule_delayed_wrike_health_probe(app, tab_id, &context, 2500);
             }
@@ -3130,6 +3216,7 @@ fn create_and_attach_wrike_webview(
     let title_app = app.clone();
     let navigation_context = Arc::clone(&context);
     let navigation_app = app.clone();
+    let navigation_label = label.clone();
     let po_webview_label = label.clone();
     let load_context = Arc::clone(&context);
     let load_app = app.clone();
@@ -3411,6 +3498,16 @@ fn create_and_attach_wrike_webview(
             if allowed {
                 if should_open_link_externally(&navigation_app, url) {
                     let _ = open::that(url.as_str());
+                    return false;
+                }
+                if let Some(rewritten) = rewrite_wrike_interstitial_url(url) {
+                    let nav_app = navigation_app.clone();
+                    let nav_label = navigation_label.clone();
+                    let _ = navigation_app.run_on_main_thread(move || {
+                        if let Some(webview) = nav_app.get_webview(&nav_label) {
+                            let _ = webview.navigate(rewritten);
+                        }
+                    });
                     return false;
                 }
                 set_title_loading(&navigation_context, true);
@@ -5359,7 +5456,19 @@ mod tests {
     fn parse_wrike_deep_link_accepts_wrikeapp_and_https_wrike_urls_only() {
         assert_eq!(
             parse_wrike_deep_link("wrikeapp://app-eu.wrike.com/open.htm?id=4527006164").as_deref(),
-            Some("https://app-eu.wrike.com/open.htm?id=4527006164&forceweb=true")
+            Some("https://app-eu.wrike.com/open.htm?id=4527006164&noredirect")
+        );
+        assert_eq!(
+            parse_wrike_deep_link(
+                "wrikeapp://app-eu.wrike.com/frontend/electron-app/redirect.html?originalUrl=https%253A%252F%252Fapp-eu.wrike.com%252Fopen.htm%253Fid%253D4530775870"
+            )
+            .as_deref(),
+            Some("https://app-eu.wrike.com/open.htm?id=4530775870&noredirect")
+        );
+        assert_eq!(
+            parse_wrike_deep_link("wrikeapp://app-eu.wrike.com/openworkspace.htm?id=123")
+                .as_deref(),
+            Some("https://app-eu.wrike.com/openworkspace.htm?id=123&noredirect")
         );
         assert_eq!(
             parse_wrike_deep_link("https://www.wrike.com/workspace.htm").as_deref(),
@@ -5367,6 +5476,12 @@ mod tests {
         );
         assert_eq!(
             parse_wrike_deep_link("wrikeapp://evil.example/open.htm"),
+            None
+        );
+        assert_eq!(
+            parse_wrike_deep_link(
+                "https://app-eu.wrike.com/frontend/electron-app/redirect.html?originalUrl=https%3A%2F%2Fevil.example%2Fopen.htm"
+            ),
             None
         );
         assert_eq!(parse_wrike_deep_link("http://www.wrike.com/open.htm"), None);

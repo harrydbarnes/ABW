@@ -710,9 +710,14 @@ test('deep links force web redirect and prevent open.htm from closing ABW tab we
   const fnEnd = native.indexOf('#[tauri::command]', fnStart);
   assert.ok(fnStart >= 0 && fnEnd > fnStart);
   const deepLinkFn = native.slice(fnStart, fnEnd);
-  assert.match(deepLinkFn, /parsed\.path\(\)\s*==\s*"\/open\.htm"/);
-  assert.match(deepLinkFn, /append_pair\("forceweb",\s*"true"\)/);
+  assert.match(deepLinkFn, /is_wrike_redirect_interstitial/);
+  assert.match(deepLinkFn, /unwrap_wrike_redirect_url/);
+  assert.match(deepLinkFn, /append_noredirect_param/);
+  assert.match(native, /append_key_only\("noredirect"\)/);
+  assert.match(native, /fn rewrite_wrike_interstitial_url\(/);
 
+  assert.match(source, /\/electron-app\\\/redirect\\\.html/);
+  assert.match(source, /const resolveInterstitialWebUrl = \(\) =>/);
   assert.match(source, /if \(isLikelyOpenInterstitialPage\(\)\)\s*\{\s*try\s*\{\s*window\.close = \(\) => \{\};/);
 });
 
