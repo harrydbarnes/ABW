@@ -1374,6 +1374,22 @@ test('three-dots menu and explicit Download skip ABW preview and clear preview i
   assert.match(settingsSource, /Windows Downloads/);
   assert.match(settingsSource, /ABW folder/);
   assert.match(settingsSource, /Browse…/);
+
+  // Explicit menu Download skips location.href clear unless a preview intent was actually armed
+  assert.match(source, /let abwPreviewIntentMarkedUntil = 0;[\s\S]*const abwClearPreviewIntent = \(\) => \{\s*if \(Date\.now\(\) > abwPreviewIntentMarkedUntil\) return;/);
+
+  // Interactive Windows download notifications register Open + Show in folder buttons and handle taps
+  assert.match(rustSource, /const DOWNLOAD_READY_ACTION_TYPE: &str = "abw-download-ready";/);
+  assert.match(rustSource, /Action::builder\(NOTIFICATION_ACTION_OPEN,\s*"Open"\)/);
+  assert.match(rustSource, /Action::builder\(\s*NOTIFICATION_ACTION_SHOW_IN_FOLDER,\s*"Show in folder"/);
+  assert.match(rustSource, /fn handle_notification_action\(/);
+  assert.match(rustSource, /fn reveal_path_in_os\(/);
+  assert.match(rustSource, /\.title\("Download ready"\)[\s\S]*\.sound\("Default"\)[\s\S]*\.action_type_id\(DOWNLOAD_READY_ACTION_TYPE\)/);
+  assert.match(rustSource, /"open-download-in-files"/);
+  assert.match(appSource, /subscribeToOpenDownloadInFiles/);
+  assert.match(appSource, /openDownload\(noticeDownload\.id\)/);
+  assert.match(appSource, /revealDownload\(noticeDownload\.id\)/);
+  assert.match(appSource, /hasRecentDownload/);
 });
 
 

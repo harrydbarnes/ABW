@@ -1737,6 +1737,7 @@
     window.addEventListener("pagehide", abwHidePreviewLoading);
     window.__abwPreviewLoadingListeners = true;
   }
+  let abwPreviewIntentMarkedUntil = 0;
   const abwSendPreviewIntent = (action) => {
     if (abwAutoDownload || !abwIsWrikeHost()) return;
     const url = `abw-preview-intent://${action}`;
@@ -1748,8 +1749,15 @@
     }
     window.location.href = url;
   };
-  const abwMarkPreviewIntent = () => abwSendPreviewIntent("mark");
-  const abwClearPreviewIntent = () => abwSendPreviewIntent("clear");
+  const abwMarkPreviewIntent = () => {
+    abwPreviewIntentMarkedUntil = Date.now() + 3000;
+    abwSendPreviewIntent("mark");
+  };
+  const abwClearPreviewIntent = () => {
+    if (Date.now() > abwPreviewIntentMarkedUntil) return;
+    abwPreviewIntentMarkedUntil = 0;
+    abwSendPreviewIntent("clear");
+  };
   const abwCancelQueuedPreviewDownload = () => {
     window.clearInterval(abwPreviewDownloadTimer);
     abwPreviewDownloadRequest += 1;
@@ -2212,7 +2220,10 @@
       abwExpectingDownloadUntil = Date.now() + 5000;
       if (downloadMatch.link) {
         downloadMatch.link.removeAttribute("target");
-        downloadMatch.link.setAttribute("download", "");
+        const href = (downloadMatch.link.getAttribute?.("href") || "").trim();
+        if (href && href !== "#" && !/^javascript:/i.test(href)) {
+          downloadMatch.link.setAttribute("download", "");
+        }
       }
       return;
     }
@@ -2263,10 +2274,15 @@
     if (window.__abwNativeOpen) return;
     window.__abwNativeOpen = window.open.bind(window);
     window.open = (url, target, features) => {
-      if (Date.now() < abwExpectingDownloadUntil || abwLooksLikeDownloadUrl(url)) {
+      const rawUrl = typeof url === "string" ? url.trim() : url ? String(url).trim() : "";
+      if (
+        rawUrl &&
+        !/^about:/i.test(rawUrl) &&
+        (Date.now() < abwExpectingDownloadUntil || abwLooksLikeDownloadUrl(rawUrl))
+      ) {
         abwExpectingDownloadUntil = 0;
         const link = document.createElement("a");
-        link.href = String(url);
+        link.href = rawUrl;
         link.download = "";
         link.style.display = "none";
         document.body.append(link);

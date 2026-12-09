@@ -1148,7 +1148,7 @@ input:focus-visible {
   top: 58px;
   right: 16px;
   z-index: 10;
-  width: 360px;
+  width: min(480px, calc(100vw - 32px));
   display: flex;
   justify-content: flex-end;
   pointer-events: none;
@@ -1210,6 +1210,31 @@ input:focus-visible {
 .topbar-toast .icon {
   width: 15px;
   height: 15px;
+}
+
+.topbar-toast.has-actions {
+  max-width: 460px;
+  animation: topbar-toast-slide 8000ms cubic-bezier(.18, .88, .24, 1) both;
+}
+
+.topbar-toast-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topbar-toast .toast-actions button {
+  width: auto;
+  height: 27px;
+  padding: 0 9px;
+  background: #29436f;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.topbar-toast .toast-actions button:first-child {
+  color: #122143;
+  background: #dce7ff;
 }
 
 @keyframes topbar-toast-slide {

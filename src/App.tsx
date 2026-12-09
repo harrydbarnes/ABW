@@ -35,6 +35,7 @@ import {
   markWelcomeSeen,
   navigateWrikeTab,
   notifyUpdateAvailable,
+  openDownload,
   openDownloadsFolder,
   pickStorageFolder,
   resetApp,
@@ -49,6 +50,7 @@ import {
   subscribeToDownloadDeleted,
   subscribeToDownloadErrors,
   subscribeToDownloads,
+  subscribeToOpenDownloadInFiles,
   subscribeToOpenInNewTab,
   subscribeToSettingsUpdates,
   subscribeToShareUrl,
@@ -292,6 +294,8 @@ export function App() {
     dismissedPrompt: false,
   });
   const [notice, setNotice] = useState<string | null>(null);
+  const [noticeDownload, setNoticeDownload] = useState<DownloadRecord | null>(null);
+  const [hasRecentDownload, setHasRecentDownload] = useState(false);
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
   const [dismissedVpnPrompt, setDismissedVpnPrompt] = useState(false);
   const [sessionPrompt, setSessionPrompt] = useState<WrikeSession | null>(null);
@@ -583,11 +587,28 @@ export function App() {
 
   useEffect(() => {
     if (!notice) {
+      setNoticeDownload(null);
       return;
     }
-    const noticeTimer = window.setTimeout(() => setNotice(null), 2800);
+    const timeoutMs = noticeDownload ? 8000 : 2800;
+    const noticeTimer = window.setTimeout(() => {
+      setNotice(null);
+      setNoticeDownload(null);
+    }, timeoutMs);
     return () => window.clearTimeout(noticeTimer);
-  }, [notice]);
+  }, [notice, noticeDownload]);
+
+  useEffect(() => {
+    if (!hasRecentDownload) {
+      return;
+    }
+    if (screen === "files") {
+      setHasRecentDownload(false);
+      return;
+    }
+    const dotTimer = window.setTimeout(() => setHasRecentDownload(false), 15000);
+    return () => window.clearTimeout(dotTimer);
+  }, [hasRecentDownload, screen]);
 
   async function runUpdateCheck(manual: boolean) {
     if (
@@ -891,8 +912,25 @@ export function App() {
             });
           });
         } else if (!record.previewed) {
+          setNoticeDownload(record);
           setNotice(`Downloaded ${record.fileName}`);
+          setHasRecentDownload(true);
         }
+      }),
+    );
+    registerUnsubscriber(
+      subscribeToOpenDownloadInFiles((downloadId) => {
+        setSelectedId(downloadId);
+        setHasRecentDownload(false);
+        setIsTopbarActionsMenuOpen(false);
+        setTicketModal(null);
+        setCompactFilesPane("list");
+        setScreen("files");
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => {
+            void hideOnlyVisibleWrikeTabs([]);
+          });
+        });
       }),
     );
     registerUnsubscriber(
@@ -3039,6 +3077,9 @@ export function App() {
             >
               <MaterialIcon kind="description" />
               <span>Files</span>
+              {hasRecentDownload ? (
+                <span className="settings-update-dot" aria-hidden="true" />
+              ) : null}
             </button>
             {settings.enableFinanceTab ? (
               <button
@@ -3070,9 +3111,43 @@ export function App() {
         </div>
         <div className="topbar-notice-slot" aria-live="polite">
           {notice ? (
-            <div className="topbar-toast" role="status">
-              {notice}
-              <button aria-label="Dismiss" onClick={() => setNotice(null)}>
+            <div
+              className={`topbar-toast${noticeDownload ? " has-actions" : ""}`}
+              role="status"
+            >
+              <span className="topbar-toast-label">{notice}</span>
+              {noticeDownload ? (
+                <div className="toast-actions">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void openDownload(noticeDownload.id);
+                      setNotice(null);
+                      setNoticeDownload(null);
+                    }}
+                  >
+                    Open
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void revealDownload(noticeDownload.id);
+                      setNotice(null);
+                      setNoticeDownload(null);
+                    }}
+                  >
+                    Show in folder
+                  </button>
+                </div>
+              ) : null}
+              <button
+                aria-label="Dismiss"
+                type="button"
+                onClick={() => {
+                  setNotice(null);
+                  setNoticeDownload(null);
+                }}
+              >
                 <NavIcon kind="close" />
               </button>
             </div>

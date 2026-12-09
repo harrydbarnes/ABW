@@ -389,6 +389,8 @@ struct AppState {
     visible_wrike_tabs: Mutex<HashSet<String>>,
     shown_wrike_tabs: Mutex<HashSet<String>>,
     tracked_paths: Mutex<HashMap<String, PathBuf>>,
+    notification_downloads: Mutex<HashMap<i32, (String, PathBuf)>>,
+    next_notification_id: AtomicU32,
     detected_wrike_theme: Mutex<Option<String>>,
     preview_intent_until: Mutex<Option<std::time::Instant>>,
     pending_deep_link: Mutex<Option<String>>,
@@ -415,6 +417,8 @@ impl Default for AppState {
             visible_wrike_tabs: Mutex::new(HashSet::new()),
             shown_wrike_tabs: Mutex::new(HashSet::new()),
             tracked_paths: Mutex::new(HashMap::new()),
+            notification_downloads: Mutex::new(HashMap::new()),
+            next_notification_id: AtomicU32::new(1),
             detected_wrike_theme: Mutex::new(None),
             preview_intent_until: Mutex::new(None),
             pending_deep_link: Mutex::new(None),
@@ -959,26 +963,30 @@ async fn open_downloads_folder(app: AppHandle, target: Option<String>) -> Result
     .map_err(|error| format!("Unable to open folder: {error}"))?
 }
 
+fn reveal_path_in_os(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let raw = path.to_string_lossy();
+        let display_path = raw.strip_prefix(r"\\?\").unwrap_or(raw.as_ref());
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{display_path}\""))
+            .spawn()
+            .map_err(|error| format!("Unable to reveal file in Explorer: {error}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let parent = path.parent().unwrap_or(path);
+        open::that(parent).map_err(|error| format!("Unable to open folder: {error}"))
+    }
+}
+
 #[tauri::command]
 async fn reveal_download(app: AppHandle, id: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = resolve_tracked_path(&app, &id)?;
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            let raw = path.to_string_lossy();
-            let display_path = raw.strip_prefix(r"\\?\").unwrap_or(raw.as_ref());
-            std::process::Command::new("explorer.exe")
-                .raw_arg(format!("/select,\"{display_path}\""))
-                .spawn()
-                .map_err(|error| format!("Unable to reveal file in Explorer: {error}"))?;
-            Ok(())
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let parent = path.parent().unwrap_or(&path);
-            open::that(parent).map_err(|error| format!("Unable to open folder: {error}"))
-        }
+        reveal_path_in_os(&path)
     })
     .await
     .map_err(|error| format!("Unable to reveal file: {error}"))?
@@ -1365,12 +1373,91 @@ fn take_pending_deep_link(state: State<'_, AppState>) -> Option<String> {
         .and_then(|mut guard| guard.take())
 }
 
+const DOWNLOAD_READY_ACTION_TYPE: &str = "abw-download-ready";
+const NOTIFICATION_ACTION_OPEN: &str = "open";
+const NOTIFICATION_ACTION_SHOW_IN_FOLDER: &str = "show_in_folder";
+
+fn handle_notification_action(
+    app: &AppHandle,
+    performed: &tauri_plugin_notification::ActionPerformed,
+) {
+    let notification = performed.notification();
+    let notif_id = notification.map(tauri_plugin_notification::ActiveNotification::id);
+    let mut download_id = notification
+        .and_then(|n| n.extra().get("downloadId"))
+        .and_then(|value| value.as_str())
+        .map(str::to_owned);
+    let mut target_path = notification
+        .and_then(|n| n.extra().get("filePath"))
+        .and_then(|value| value.as_str())
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty());
+
+    let stored = notif_id.and_then(|id| {
+        app.try_state::<AppState>().and_then(|state| {
+            state
+                .notification_downloads
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&id).cloned())
+        })
+    });
+    if let Some((stored_id, stored_path)) = stored {
+        if download_id.is_none() {
+            download_id = Some(stored_id);
+        }
+        if target_path.is_none() {
+            target_path = Some(stored_path);
+        }
+    }
+
+    if target_path.as_ref().is_none_or(|path| !path.exists()) {
+        if let Some(resolved) = download_id
+            .as_deref()
+            .and_then(|id| resolve_tracked_path(app, id).ok())
+        {
+            target_path = Some(resolved);
+        }
+    }
+
+    let action_id = performed.action_id().to_owned();
+    let app_handle = app.clone();
+    std::thread::spawn(move || match action_id.as_str() {
+        NOTIFICATION_ACTION_OPEN => {
+            if let Some(path) = target_path {
+                let _ = open::that(path);
+            } else {
+                show_main_window(&app_handle);
+            }
+        }
+        NOTIFICATION_ACTION_SHOW_IN_FOLDER => {
+            if let Some(path) = target_path {
+                let _ = reveal_path_in_os(&path);
+            } else if let Ok(settings) = get_cached_settings(&app_handle) {
+                if let Ok(dir) = resolve_save_dir(&app_handle, &settings, false) {
+                    let _ = open::that(dir);
+                }
+            }
+        }
+        "tap" => {
+            if let Some(id) = download_id {
+                let _ = app_handle.emit("open-download-in-files", id);
+            } else if let Some(path) = target_path {
+                let _ = reveal_path_in_os(&path);
+            }
+            show_main_window(&app_handle);
+        }
+        _ => {}
+    });
+}
+
 #[tauri::command]
 fn send_test_notification(app: AppHandle) -> Result<(), String> {
     app.notification()
         .builder()
         .title("ABW notifications are working")
-        .body("Files downloaded from Wrike will appear in your ABW Files library.")
+        .body("Files downloaded from Wrike will appear here with Open and Show in folder actions.")
+        .sound("Default")
         .show()
         .map_err(|error| format!("Unable to display a Windows notification: {error}"))
 }
@@ -1387,6 +1474,7 @@ fn notify_update_available(app: AppHandle, version: String) -> Result<(), String
         .builder()
         .title("ABW update available")
         .body(&body)
+        .sound("Default")
         .show()
         .map_err(|error| format!("Unable to display a Windows notification: {error}"))
 }
@@ -3710,30 +3798,61 @@ fn record_completed_download(
     let settings = get_cached_settings(app)?;
     if settings.download_notifications && !previewed {
         let abw_dir = abw_downloads_dir(app).ok();
-        let saved_in_abw = abw_dir
-            .as_deref()
-            .zip(path.parent())
-            .is_some_and(|(abw, parent)| {
-                abw.canonicalize()
+        let win_dir = windows_downloads_dir(app).ok();
+        let same_dir = |candidate: Option<&Path>| {
+            candidate.zip(path.parent()).is_some_and(|(a, b)| {
+                a.canonicalize()
                     .ok()
-                    .zip(parent.canonicalize().ok())
-                    .is_some_and(|(a, b)| a == b)
-            });
-        let folder_label = if saved_in_abw {
-            "ABW folder"
+                    .zip(b.canonicalize().ok())
+                    .is_some_and(|(x, y)| x == y)
+            })
+        };
+        let folder_label = if same_dir(abw_dir.as_deref()) {
+            "ABW folder".to_owned()
+        } else if same_dir(win_dir.as_deref()) {
+            "Windows Downloads".to_owned()
         } else {
             path.parent()
                 .and_then(|parent| parent.file_name())
                 .and_then(|name| name.to_str())
                 .filter(|name| !name.is_empty())
                 .unwrap_or("Downloads")
+                .to_owned()
         };
-        let _ = app
+        let notification_id = app
+            .try_state::<AppState>()
+            .map(|state| {
+                let raw = state.next_notification_id.fetch_add(1, Ordering::Relaxed);
+                let id = i32::try_from((raw % 0x3fff_fffe) + 1).unwrap_or(1);
+                if let Ok(mut map) = state.notification_downloads.lock() {
+                    if map.len() >= 32 {
+                        map.clear();
+                    }
+                    map.insert(id, (record.id.clone(), path.to_path_buf()));
+                }
+                id
+            })
+            .unwrap_or(1);
+        let mut builder = app
             .notification()
             .builder()
-            .title("Download saved")
-            .body(format!("{notification_file_name} saved to {folder_label}."))
-            .show();
+            .id(notification_id)
+            .title("Download ready")
+            .body(format!(
+                "{notification_file_name} is ready in {folder_label}."
+            ))
+            .sound("Default")
+            .action_type_id(DOWNLOAD_READY_ACTION_TYPE)
+            .extra("downloadId", record.id.clone());
+        if let Some(ref display_path) = record.file_path {
+            builder = builder.extra("filePath", display_path.clone());
+        }
+        if let Err(error) = builder.show() {
+            emit_download_capture_error(
+                app,
+                format!("Saved {notification_file_name}, but Windows notification failed: {error}"),
+            );
+        }
     }
     if settings.open_downloaded_files_automatically
         && !(previewed && matches!(record.kind.as_str(), "pdf" | "spreadsheet" | "image"))
@@ -4907,6 +5026,23 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             trace_native_event(app.handle(), "setup");
+            {
+                use tauri_plugin_notification::{Action, ActionType};
+                let download_actions = ActionType::builder(DOWNLOAD_READY_ACTION_TYPE)
+                    .actions(vec![
+                        Action::builder(NOTIFICATION_ACTION_OPEN, "Open").build(),
+                        Action::builder(NOTIFICATION_ACTION_SHOW_IN_FOLDER, "Show in folder")
+                            .build(),
+                    ])
+                    .build();
+                let _ = app
+                    .notification()
+                    .register_action_types(vec![download_actions]);
+                let notify_app = app.handle().clone();
+                let _ = app.notification().on_action(move |performed| {
+                    handle_notification_action(&notify_app, performed);
+                });
+            }
             if let Some(target_url) = std::env::args()
                 .skip(1)
                 .find_map(|arg| parse_wrike_deep_link(&arg))

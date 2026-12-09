@@ -460,6 +460,15 @@ export async function subscribeToDownloadCompleted(
   return listen<DownloadRecord>("download-completed", (event) => notify(event.payload));
 }
 
+export async function subscribeToOpenDownloadInFiles(
+  notify: (id: string) => void,
+): Promise<() => void> {
+  if (!desktopRuntime) {
+    return () => undefined;
+  }
+  return listen<string>("open-download-in-files", (event) => notify(event.payload));
+}
+
 export async function subscribeToDownloadDeleted(
   notify: (id: string) => void,
 ): Promise<() => void> {
