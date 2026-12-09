@@ -14,12 +14,47 @@ if ((Test-Path $directory) -or (Test-Path $preferenceKey) -or
     (Get-ItemProperty $runKey -Name ABW -ErrorAction SilentlyContinue)) {
     throw 'Refusing to overwrite an existing ABW installation or startup preference.'
 }
+function Wait-SmokeExecutableReady([string] $Path, [string] $InstallDir) {
+    $deadline = (Get-Date).AddSeconds(20)
+    $resolvedDir = $InstallDir.TrimEnd('\', '/')
+    while ((Get-Date) -lt $deadline) {
+        $running = Get-CimInstance Win32_Process -Filter "Name = 'ABW.exe'" -ErrorAction SilentlyContinue | Where-Object {
+            $_.ExecutablePath -and $_.ExecutablePath.StartsWith($resolvedDir, [StringComparison]::OrdinalIgnoreCase)
+        }
+        if (-not $running -and (Test-Path -LiteralPath $Path)) {
+            try {
+                $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+                $stream.Dispose()
+                return
+            } catch {
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    throw "Timed out waiting for executable lock release: $Path"
+}
+
 function Invoke-Setup([string[]] $Arguments, [string] $Scenario) {
+    $stdoutPath = Join-Path $env:TEMP ("abw-setup-out-$([guid]::NewGuid().ToString('N')).log")
+    $stderrPath = Join-Path $env:TEMP ("abw-setup-err-$([guid]::NewGuid().ToString('N')).log")
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $process = Start-Process -FilePath $script:setupPath -ArgumentList $Arguments -WindowStyle Hidden -PassThru
-    if (-not $process.WaitForExit(180000)) { throw 'Installer timed out.' }
-    $timer.Stop()
-    if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
+    try {
+        $process = Start-Process -FilePath $script:setupPath -ArgumentList $Arguments -WindowStyle Hidden -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath -PassThru
+        $null = $process.Handle
+        if (-not $process.WaitForExit(180000)) { throw 'Installer timed out.' }
+        $timer.Stop()
+        if ($process.ExitCode -ne 0) {
+            $outText = if (Test-Path -LiteralPath $stdoutPath) { (Get-Content -LiteralPath $stdoutPath -Raw).Trim() } else { '' }
+            $errText = if (Test-Path -LiteralPath $stderrPath) { (Get-Content -LiteralPath $stderrPath -Raw).Trim() } else { '' }
+            $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+                $_.ExecutablePath -and $_.ExecutablePath.StartsWith($directory, [StringComparison]::OrdinalIgnoreCase)
+            } | ForEach-Object { "$($_.ProcessId):$($_.Name):$($_.ExecutablePath)" }
+            Write-Warning "Installer '$Scenario' exited with $($process.ExitCode). stdout=[$outText] stderr=[$errText] procs=[$($procs -join '; ')]"
+            throw "Installer failed: $($process.ExitCode)"
+        }
+    } finally {
+        Remove-Item -LiteralPath $stdoutPath, $stderrPath -Force -ErrorAction SilentlyContinue
+    }
     $setupBytes = (Get-Item -LiteralPath $script:setupPath).Length
     $installedBytes = (Get-ChildItem -LiteralPath $directory -File -Recurse | Measure-Object -Property Length -Sum).Sum
     $metric = "| $Scenario | $setupBytes | $installedBytes | $($timer.ElapsedMilliseconds) |"
@@ -79,6 +114,11 @@ Start-Sleep -Seconds 8
 if ($app.HasExited) { throw 'Installed app failed to stay running.' }
 $script:setupPath = $installers[0].FullName
 Invoke-Setup @('/S', '/UPDATE', "/D=$directory") 'Running app upgrade with startup visible'
+if (-not $app.WaitForExit(10000)) {
+    Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+    throw 'Running app did not exit during upgrade.'
+}
+Wait-SmokeExecutableReady $executable $directory
 Assert-Startup $true
 if ((Get-FileHash $executable -Algorithm SHA256).Hash -ne $ExpectedExecutableHash) {
     throw 'Upgrade executable differs from the verified fresh current installation.'
@@ -86,17 +126,23 @@ if ((Get-FileHash $executable -Algorithm SHA256).Hash -ne $ExpectedExecutableHas
 if ((Get-Content $sentinel -Raw).Trim() -ne 'preserve local user data') { throw 'Upgrade changed local user data.' }
 if ((Get-Content (Join-Path $dataDirectory 'settings.json') -Raw | ConvertFrom-Json).customDictionary -notcontains 'InstallerSmoke') { throw 'Upgrade lost saved preferences.' }
 Set-ItemProperty $runKey -Name ABW -Value ('"' + $executable + '" --minimized')
+Wait-SmokeExecutableReady $executable $directory
 Invoke-Setup @('/S', '/UPDATE', "/D=$directory") 'Upgrade with startup minimised'
+Wait-SmokeExecutableReady $executable $directory
 Assert-Startup $true $true
 Remove-ItemProperty $runKey -Name ABW
 Set-ItemProperty $preferenceKey -Name StartupEnabled -Value 0
+Wait-SmokeExecutableReady $executable $directory
 Invoke-Setup @('/S', '/UPDATE', "/D=$directory") 'Upgrade with startup disabled'
+Wait-SmokeExecutableReady $executable $directory
 Assert-Startup $false
 if ((Get-FileHash $executable -Algorithm SHA256).Hash -ne $ExpectedExecutableHash) {
     throw 'Startup-disabled upgrade executable differs from the verified fresh current installation.'
 }
 Remove-Item -LiteralPath $preferenceKey -Recurse -Force
+Wait-SmokeExecutableReady $executable $directory
 Invoke-Setup @('/P', '/UPDATE', "/D=$directory") 'Passive upgrade'
+Wait-SmokeExecutableReady $executable $directory
 Assert-Startup $false
 if ((Get-FileHash $executable -Algorithm SHA256).Hash -ne $ExpectedExecutableHash) {
     throw 'Passive upgrade executable differs from the verified fresh current installation.'
