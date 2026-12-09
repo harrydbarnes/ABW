@@ -357,14 +357,12 @@
     const viewportWidth = window.innerWidth || document.documentElement?.clientWidth || 0;
     if (viewportHeight < 200 || viewportWidth < 300) return;
 
-    if (fast && abwCornerObservedContent?.isConnected && abwCornerLastSidebarColor) {
+    if (fast && abwCornerObservedContent?.isConnected && abwCornerObservedSidebar?.isConnected && abwCornerLastSidebarColor) {
       const existingCorner = document.getElementById(cornerId);
       const rect = abwCornerObservedContent.getBoundingClientRect?.();
-      const sidebarRect = abwCornerObservedSidebar?.isConnected
-        ? abwCornerObservedSidebar.getBoundingClientRect?.()
-        : null;
+      const sidebarRect = abwCornerObservedSidebar.getBoundingClientRect?.();
       const matchesSidebarEdge =
-        !sidebarRect || Math.abs((rect?.left ?? 0) - sidebarRect.right) <= 12;
+        Boolean(sidebarRect) && Math.abs((rect?.left ?? 0) - sidebarRect.right) <= 12;
       if (
         existingCorner &&
         existingCorner.firstElementChild &&
@@ -808,6 +806,7 @@
     }
     document.getElementById("abw-boot-theme-tint")?.remove();
     abwLastFullCornerSyncAt = 0;
+    abwSyncWrikeContentCorner(false);
     abwScheduleCornerSync();
   };
   if (abwIsTopFrame && abwIsWrikeHost() && !abwAutoDownload) {
@@ -2348,7 +2347,7 @@
       inboxPollTimer = window.setInterval(() => {
         if (!document.hidden) {
           abwScheduleTaskAndInbox(80);
-          if (!document.getElementById("abw-wrike-corner")) abwScheduleCornerSync();
+          abwScheduleCornerSync();
         }
       }, 8000);
       themePollTimer = window.setInterval(() => {
@@ -2452,18 +2451,23 @@
     }
     let earlyCornerTimer = 0;
     let settleCornerTimer = 0;
+    let lateCornerTimer = 0;
+    const scheduleFullBootCornerSync = () => {
+      if (document.hidden) return;
+      abwLastFullCornerSyncAt = 0;
+      abwSyncWrikeContentCorner(false);
+    };
     if (abwIsTopFrame) {
-      earlyCornerTimer = window.setTimeout(abwScheduleCornerSync, 900);
-      settleCornerTimer = window.setTimeout(() => {
-        abwLastFullCornerSyncAt = 0;
-        abwScheduleCornerSync();
-      }, 2200);
+      earlyCornerTimer = window.setTimeout(scheduleFullBootCornerSync, 900);
+      settleCornerTimer = window.setTimeout(scheduleFullBootCornerSync, 2200);
+      lateCornerTimer = window.setTimeout(scheduleFullBootCornerSync, 4200);
     }
     const prevCleanup = window.__abwSpellCleanup;
     window.__abwSpellCleanup = () => {
       if (inboxPollTimer) window.clearInterval(inboxPollTimer);
       if (earlyCornerTimer) window.clearTimeout(earlyCornerTimer);
       if (settleCornerTimer) window.clearTimeout(settleCornerTimer);
+      if (lateCornerTimer) window.clearTimeout(lateCornerTimer);
       if (abwBootTintTimer) {
         window.clearTimeout(abwBootTintTimer);
         abwBootTintTimer = 0;

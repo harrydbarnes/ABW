@@ -2655,7 +2655,7 @@ fn open_wrike_at(
                 if has_title {
                     set_title_loading(&load_context, false);
                 }
-                let _ = _webview.eval("window.__abwDetectWrikeTheme?.();");
+                let _ = _webview.eval("window.__abwOnWrikeWake?.(); window.__abwDetectWrikeTheme?.(true);");
             }
             emit_wrike_tab_update(&load_app, &load_context);
         })

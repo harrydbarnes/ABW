@@ -738,6 +738,8 @@ test('wake recovery resumes visible WebViews, installs ProcessFailed recovery, a
   assert.match(source, /window\.addEventListener\("pageshow",\s*handleVisibilityTaskSync\)/);
   assert.match(source, /handleVisibilityTaskSync = \(\) => \{\s*if \(!document\.hidden\) \{\s*abwScheduleTaskAndInbox\(80\);\s*abwScheduleBackdropNeutralize\(\);\s*abwScheduleProofingSwitchSync\(\);\s*abwScheduleCornerSync\(\);\s*abwScheduleThemeDetect\(120\);/);
   assert.match(source, /!document\.getElementById\("abw-wrike-corner"\)\s*\)\s*\{\s*abwScheduleCornerSync\(\);/);
+  assert.match(source, /scheduleFullBootCornerSync[\s\S]*4200/);
+  assert.match(native, /window\.__abwOnWrikeWake\?\.\(\);\s*window\.__abwDetectWrikeTheme\?\.\(true\)/);
 });
 
 test('task-po adds a "To Me" button with "To You!" tooltip next to Assignee and assigns within team', () => {
