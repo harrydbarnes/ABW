@@ -70,6 +70,16 @@ struct DownloadRecord {
     source_label: String,
     #[serde(default)]
     previewed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file_path: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum StorageLocationPreset {
+    WindowsDownloads,
+    AbwFolder,
+    Custom,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -162,6 +172,14 @@ struct Settings {
     block_wrike_trackers: bool,
     #[serde(default = "default_theme")]
     theme: String,
+    #[serde(default = "default_download_location")]
+    download_location: StorageLocationPreset,
+    #[serde(default)]
+    download_custom_folder: Option<String>,
+    #[serde(default = "default_preview_location")]
+    preview_location: StorageLocationPreset,
+    #[serde(default)]
+    preview_custom_folder: Option<String>,
     custom_dictionary: Vec<String>,
     #[serde(default = "default_startup_tab_urls")]
     startup_tab_urls: Vec<String>,
@@ -208,6 +226,14 @@ fn default_theme() -> String {
     "default".to_owned()
 }
 
+fn default_download_location() -> StorageLocationPreset {
+    StorageLocationPreset::WindowsDownloads
+}
+
+fn default_preview_location() -> StorageLocationPreset {
+    StorageLocationPreset::AbwFolder
+}
+
 fn default_startup_tab_urls() -> Vec<String> {
     vec![WRIKE_HOME.to_owned()]
 }
@@ -238,6 +264,10 @@ impl Default for Settings {
             use_native_wrike_image_viewer: true,
             block_wrike_trackers: true,
             theme: "default".to_owned(),
+            download_location: default_download_location(),
+            download_custom_folder: None,
+            preview_location: default_preview_location(),
+            preview_custom_folder: None,
             custom_dictionary: Vec::new(),
             startup_tab_urls: default_startup_tab_urls(),
             pinned_download_ids: Vec::new(),
@@ -284,6 +314,10 @@ impl Settings {
             && self.use_native_wrike_image_viewer == other.use_native_wrike_image_viewer
             && self.block_wrike_trackers == other.block_wrike_trackers
             && self.theme == other.theme
+            && self.download_location == other.download_location
+            && self.download_custom_folder == other.download_custom_folder
+            && self.preview_location == other.preview_location
+            && self.preview_custom_folder == other.preview_custom_folder
             && self.custom_dictionary == other.custom_dictionary
             && self.startup_tab_urls == other.startup_tab_urls
     }
@@ -300,6 +334,7 @@ impl Settings {
 struct PendingDownload {
     source_url: Option<String>,
     source_label: String,
+    previewed: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -698,7 +733,7 @@ async fn downloads_storage_stats(app: AppHandle) -> Result<DownloadsStorageStats
             .iter()
             .map(String::as_str)
             .collect();
-        let root = downloads_dir(&app)
+        let root = abw_downloads_dir(&app)
             .ok()
             .and_then(|dir| dir.canonicalize().ok());
         let mut total_files = 0_usize;
@@ -707,7 +742,11 @@ async fn downloads_storage_stats(app: AppHandle) -> Result<DownloadsStorageStats
         let mut unpinned_bytes = 0_u64;
         for record in &records {
             let disk_size = root.as_ref().and_then(|root_dir| {
-                let resolved = root_dir.join(&record.file_name).canonicalize().ok()?;
+                let candidate = match record.file_path.as_deref() {
+                    Some(stored) => PathBuf::from(stored),
+                    None => root_dir.join(&record.file_name),
+                };
+                let resolved = candidate.canonicalize().ok()?;
                 if !resolved.starts_with(root_dir) {
                     return None;
                 }
@@ -742,7 +781,7 @@ async fn clear_unpinned_downloads(app: AppHandle) -> Result<ClearDownloadsResult
             .and_then(|path| persistence::read::<Settings>(&path))
             .unwrap_or_default();
         let pinned: HashSet<String> = stored_settings.pinned_download_ids.into_iter().collect();
-        let root = downloads_dir(&app)?
+        let root = abw_downloads_dir(&app)?
             .canonicalize()
             .map_err(|error| format!("Unable to validate downloads directory: {error}"))?;
 
@@ -752,11 +791,23 @@ async fn clear_unpinned_downloads(app: AppHandle) -> Result<ClearDownloadsResult
         let mut locked_error: Option<String> = None;
 
         for record in &existing_records {
-            let disk_path = root
-                .join(&record.file_name)
+            let candidate = match record.file_path.as_deref() {
+                Some(stored) => PathBuf::from(stored),
+                None => root.join(&record.file_name),
+            };
+            let disk_path = candidate
                 .canonicalize()
                 .ok()
                 .filter(|resolved| resolved.starts_with(&root));
+            let in_abw_root = record.file_path.is_none()
+                || disk_path.is_some()
+                || candidate
+                    .parent()
+                    .and_then(|parent| parent.canonicalize().ok())
+                    .is_some_and(|parent| parent.starts_with(&root));
+            if !in_abw_root {
+                continue;
+            }
             if pinned.contains(&record.id) && disk_path.is_some() {
                 continue;
             }
@@ -828,14 +879,74 @@ async fn clear_unpinned_downloads(app: AppHandle) -> Result<ClearDownloadsResult
     .map_err(|error| format!("Unable to clear downloads: {error}"))?
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StoragePaths {
+    windows_downloads_dir: Option<String>,
+    abw_folder_dir: String,
+}
+
 #[tauri::command]
-async fn open_downloads_folder(app: AppHandle) -> Result<(), String> {
+async fn get_storage_paths(app: AppHandle) -> Result<StoragePaths, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let dir = downloads_dir(&app)?;
-        open::that(dir).map_err(|error| format!("Unable to open downloads folder: {error}"))
+        let windows_downloads_dir = windows_downloads_dir(&app)
+            .ok()
+            .map(|dir| clean_path_display(&dir));
+        let abw_folder_dir = clean_path_display(&abw_downloads_dir(&app)?);
+        Ok(StoragePaths {
+            windows_downloads_dir,
+            abw_folder_dir,
+        })
     })
     .await
-    .map_err(|error| format!("Unable to open downloads folder: {error}"))?
+    .map_err(|error| format!("Unable to resolve storage paths: {error}"))?
+}
+
+#[tauri::command]
+async fn pick_storage_folder(
+    app: AppHandle,
+    initial_path: Option<String>,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = app.dialog().file();
+        if let Some(raw) = initial_path
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+        {
+            let initial = PathBuf::from(raw);
+            if initial.is_dir() {
+                dialog = dialog.set_directory(initial);
+            }
+        }
+        let picked = dialog.blocking_pick_folder();
+        let Some(folder) = picked else {
+            return Ok(None);
+        };
+        let folder_path = folder
+            .into_path()
+            .map_err(|error| format!("Invalid folder path: {error}"))?;
+        if !folder_path.is_dir() {
+            return Err("Selected location is not a folder.".into());
+        }
+        Ok(Some(clean_path_display(&folder_path)))
+    })
+    .await
+    .map_err(|error| format!("Unable to open folder picker: {error}"))?
+}
+
+#[tauri::command]
+async fn open_downloads_folder(app: AppHandle, target: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = get_cached_settings(&app).unwrap_or_default();
+        let dir = match target.as_deref() {
+            Some("previews") => resolve_save_dir(&app, &settings, true)?,
+            Some("abw") => abw_downloads_dir(&app)?,
+            _ => resolve_save_dir(&app, &settings, false)?,
+        };
+        open::that(dir).map_err(|error| format!("Unable to open folder: {error}"))
+    })
+    .await
+    .map_err(|error| format!("Unable to open folder: {error}"))?
 }
 
 #[tauri::command]
@@ -872,21 +983,14 @@ async fn delete_download(app: AppHandle, id: String) -> Result<(), String> {
             .find(|record| record.id == id)
             .ok_or_else(|| "This download is no longer in the Files library.".to_owned())?;
 
-        if let Ok(root) = downloads_dir(&app)?.canonicalize() {
-            if let Some(resolved) = root
-                .join(&target.file_name)
-                .canonicalize()
-                .ok()
-                .filter(|resolved| resolved.starts_with(&root))
-            {
-                match fs::remove_file(&resolved) {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(format!(
-                            "Unable to remove downloaded file (close it if open in another app): {error}"
-                        ));
-                    }
-                    _ => {}
+        if let Some(disk_path) = resolve_record_disk_path(&app, &target) {
+            match fs::remove_file(&disk_path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!(
+                        "Unable to remove downloaded file (close it if open in another app): {error}"
+                    ));
                 }
+                _ => {}
             }
         }
 
@@ -987,6 +1091,19 @@ async fn update_settings(app: AppHandle, mut settings: Settings) -> Result<Setti
         settings.custom_dictionary = normalize_dictionary(settings.custom_dictionary);
         settings.startup_tab_urls = normalize_startup_tab_urls(settings.startup_tab_urls);
         settings.pinned_download_ids = normalize_string_ids(settings.pinned_download_ids);
+        settings.download_custom_folder =
+            normalize_optional_folder(settings.download_custom_folder);
+        settings.preview_custom_folder = normalize_optional_folder(settings.preview_custom_folder);
+        if settings.download_location == StorageLocationPreset::Custom
+            && settings.download_custom_folder.is_none()
+        {
+            settings.download_location = StorageLocationPreset::WindowsDownloads;
+        }
+        if settings.preview_location == StorageLocationPreset::Custom
+            && settings.preview_custom_folder.is_none()
+        {
+            settings.preview_location = StorageLocationPreset::AbwFolder;
+        }
         if settings.theme.trim().is_empty() {
             settings.theme = default_theme();
         }
@@ -2438,7 +2555,12 @@ fn open_wrike_at(
             if url.scheme() == "abw-preview-intent" {
                 if let Some(state) = navigation_app.try_state::<AppState>() {
                     if let Ok(mut guard) = state.preview_intent_until.lock() {
-                        *guard = Some(std::time::Instant::now() + std::time::Duration::from_secs(12));
+                        if url.host_str() == Some("clear") {
+                            *guard = None;
+                        } else {
+                            *guard =
+                                Some(std::time::Instant::now() + std::time::Duration::from_secs(12));
+                        }
                     }
                 }
                 return false;
@@ -2773,23 +2895,38 @@ fn download_handler(
                 if close_webview_on_finish {
                     let _ = webview.hide();
                 }
+                let is_preview = app
+                    .try_state::<AppState>()
+                    .and_then(|state| {
+                        state
+                            .preview_intent_until
+                            .lock()
+                            .ok()
+                            .and_then(|mut guard| guard.take())
+                    })
+                    .is_some_and(|deadline| std::time::Instant::now() <= deadline);
                 let suggested_name = destination
                     .file_name()
                     .and_then(|name| name.to_str())
                     .unwrap_or("wrike-download");
-                let path = match unique_download_path(&app, suggested_name) {
-                    Ok(path) => path,
+                let settings = get_cached_settings(&app).unwrap_or_default();
+                let target_dir = match resolve_save_dir(&app, &settings, is_preview) {
+                    Ok(dir) => dir,
                     Err(error) => {
                         emit_download_capture_error(&app, error);
                         return false;
                     }
                 };
-                let provenance = provenance_override
-                    .clone()
-                    .unwrap_or_else(|| PendingDownload {
-                        source_url: webview.url().ok().map(|current| current.to_string()),
-                        source_label: captured_provenance(&context).source_label,
-                    });
+                let path = unique_download_path_in_dir(&target_dir, suggested_name);
+                let mut provenance =
+                    provenance_override
+                        .clone()
+                        .unwrap_or_else(|| PendingDownload {
+                            source_url: webview.url().ok().map(|current| current.to_string()),
+                            source_label: captured_provenance(&context).source_label,
+                            previewed: is_preview,
+                        });
+                provenance.previewed = is_preview;
                 if let Ok(mut pending) = context.pending.lock() {
                     pending.insert(path.clone(), provenance);
                 }
@@ -2856,6 +2993,7 @@ fn captured_provenance(context: &CaptureContext) -> PendingDownload {
     PendingDownload {
         source_url: context.page_url.lock().ok().and_then(|url| url.clone()),
         source_label,
+        previewed: false,
     }
 }
 
@@ -2882,16 +3020,8 @@ fn record_completed_download(
     let size_bytes = fs::metadata(path)
         .map(|metadata| metadata.len())
         .unwrap_or(0);
-    let previewed = app
-        .try_state::<AppState>()
-        .and_then(|state| {
-            state
-                .preview_intent_until
-                .lock()
-                .ok()
-                .and_then(|mut guard| guard.take())
-        })
-        .is_some_and(|deadline| std::time::Instant::now() <= deadline);
+    let previewed = provenance.previewed;
+    let file_path = Some(clean_path_display(path));
     let record = DownloadRecord {
         id: Uuid::new_v4().to_string(),
         file_name,
@@ -2902,18 +3032,38 @@ fn record_completed_download(
         source_url: provenance.source_url,
         source_label: provenance.source_label,
         previewed,
+        file_path,
     };
     persistence::update::<Vec<DownloadRecord>, _>(&records_path(app)?, |records| {
         records.insert(0, record.clone());
         Ok(())
     })?;
     let settings = get_cached_settings(app)?;
-    if settings.download_notifications {
+    if settings.download_notifications && !previewed {
+        let abw_dir = abw_downloads_dir(app).ok();
+        let saved_in_abw = abw_dir
+            .as_deref()
+            .zip(path.parent())
+            .is_some_and(|(abw, parent)| {
+                abw.canonicalize()
+                    .ok()
+                    .zip(parent.canonicalize().ok())
+                    .is_some_and(|(a, b)| a == b)
+            });
+        let folder_label = if saved_in_abw {
+            "ABW folder"
+        } else {
+            path.parent()
+                .and_then(|parent| parent.file_name())
+                .and_then(|name| name.to_str())
+                .filter(|name| !name.is_empty())
+                .unwrap_or("Downloads")
+        };
         let _ = app
             .notification()
             .builder()
-            .title("Download saved to ABW Files")
-            .body(format!("{notification_file_name} is ready to preview."))
+            .title("Download saved")
+            .body(format!("{notification_file_name} saved to {folder_label}."))
             .show();
     }
     if settings.open_downloaded_files_automatically
@@ -3258,10 +3408,63 @@ fn workspace_state_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(application_dir(app)?.join("workspace-state.json"))
 }
 
-fn downloads_dir(app: &AppHandle) -> Result<PathBuf, String> {
+fn clean_path_display(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
+    raw.strip_prefix(r"\\?\").unwrap_or(raw.as_ref()).to_owned()
+}
+
+fn abw_downloads_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let directory = application_dir(app)?.join("downloads");
     fs::create_dir_all(&directory)
         .map_err(|error| format!("Unable to create download directory: {error}"))?;
+    Ok(directory)
+}
+
+fn windows_downloads_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .download_dir()
+        .map_err(|error| format!("Unable to locate Windows Downloads folder: {error}"))
+}
+
+fn resolve_save_dir(
+    app: &AppHandle,
+    settings: &Settings,
+    is_preview: bool,
+) -> Result<PathBuf, String> {
+    let (preset, custom) = if is_preview {
+        (
+            settings.preview_location,
+            settings.preview_custom_folder.as_deref(),
+        )
+    } else {
+        (
+            settings.download_location,
+            settings.download_custom_folder.as_deref(),
+        )
+    };
+    let directory = match preset {
+        StorageLocationPreset::WindowsDownloads => match windows_downloads_dir(app) {
+            Ok(dir) => dir,
+            Err(_) => abw_downloads_dir(app)?,
+        },
+        StorageLocationPreset::AbwFolder => abw_downloads_dir(app)?,
+        StorageLocationPreset::Custom => {
+            match custom.map(str::trim).filter(|value| !value.is_empty()) {
+                Some(path) => PathBuf::from(path),
+                None if is_preview => abw_downloads_dir(app)?,
+                None => windows_downloads_dir(app).or_else(|_| abw_downloads_dir(app))?,
+            }
+        }
+    };
+    fs::create_dir_all(&directory).map_err(|error| {
+        format!(
+            "Unable to create save folder ({}): {error}",
+            directory.display()
+        )
+    })?;
     Ok(directory)
 }
 
@@ -3332,8 +3535,7 @@ fn sanitize_download_filename(suggested_name: &str) -> String {
     }
 }
 
-fn unique_download_path(app: &AppHandle, suggested_name: &str) -> Result<PathBuf, String> {
-    let directory = downloads_dir(app)?;
+fn unique_download_path_in_dir(directory: &Path, suggested_name: &str) -> PathBuf {
     let sanitized = sanitize_download_filename(suggested_name);
     let original = Path::new(&sanitized);
     let stem = original
@@ -3353,7 +3555,47 @@ fn unique_download_path(app: &AppHandle, suggested_name: &str) -> Result<PathBuf
         candidate = directory.join(name);
         suffix += 1;
     }
-    Ok(candidate)
+    candidate
+}
+
+fn normalize_optional_folder(raw: Option<String>) -> Option<String> {
+    let trimmed = raw?.trim().to_owned();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(clean_path_display(Path::new(&trimmed)))
+}
+
+fn is_safe_record_filename(file_name: &str) -> bool {
+    !file_name.is_empty()
+        && file_name != "."
+        && file_name != ".."
+        && !file_name.contains(['/', '\\', '\0'])
+}
+
+fn resolve_record_disk_path(app: &AppHandle, record: &DownloadRecord) -> Option<PathBuf> {
+    if !is_safe_record_filename(&record.file_name) {
+        return None;
+    }
+    if let Some(stored) = record.file_path.as_deref() {
+        let candidate = PathBuf::from(stored);
+        if candidate.is_absolute()
+            && candidate.file_name().and_then(|name| name.to_str())
+                == Some(record.file_name.as_str())
+        {
+            if let Ok(resolved) = candidate.canonicalize() {
+                if resolved.is_file() {
+                    return Some(resolved);
+                }
+            }
+        }
+    }
+    let root = abw_downloads_dir(app).ok()?.canonicalize().ok()?;
+    let resolved = root.join(&record.file_name).canonicalize().ok()?;
+    resolved
+        .starts_with(&root)
+        .then_some(resolved)
+        .filter(|path| path.is_file())
 }
 
 fn resolve_tracked_path(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
@@ -3387,7 +3629,26 @@ fn tracked_path(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
         .into_iter()
         .find(|record| record.id == id)
         .ok_or_else(|| "This download is no longer in the Files library.".to_owned())?;
-    let root = downloads_dir(app)?
+    if !is_safe_record_filename(&record.file_name) {
+        return Err("Refusing to open a file with an invalid filename.".into());
+    }
+    if let Some(stored) = record.file_path.as_deref() {
+        let candidate = PathBuf::from(stored);
+        if !candidate.is_absolute()
+            || candidate.file_name().and_then(|name| name.to_str())
+                != Some(record.file_name.as_str())
+        {
+            return Err("Refusing to open a file outside its expected save location.".into());
+        }
+        let resolved = candidate
+            .canonicalize()
+            .map_err(|error| format!("Saved file is unavailable: {error}"))?;
+        if !resolved.is_file() {
+            return Err("Saved file is unavailable.".into());
+        }
+        return Ok(resolved);
+    }
+    let root = abw_downloads_dir(app)?
         .canonicalize()
         .map_err(|error| format!("Unable to validate downloads directory: {error}"))?;
     let candidate = root.join(&record.file_name);
@@ -4055,6 +4316,7 @@ pub fn run() {
             get_wrike_tab_state,
             read_wrike_page_timing,
             get_settings,
+            get_storage_paths,
             hide_wrike_tabs,
             updater::install_update,
             launch_wrike,
@@ -4068,6 +4330,7 @@ pub fn run() {
             open_downloads_folder,
             open_feedback,
             open_source_task,
+            pick_storage_folder,
             preview_spreadsheet,
             read_download_head,
             read_download_image,
@@ -4129,10 +4392,49 @@ mod tests {
         assert!(!Settings::default().has_seen_welcome);
         let legacy: Settings = serde_json::from_str("{}").unwrap();
         assert!(legacy.has_seen_welcome);
+        assert_eq!(
+            legacy.download_location,
+            StorageLocationPreset::WindowsDownloads
+        );
+        assert_eq!(legacy.preview_location, StorageLocationPreset::AbwFolder);
+        assert_eq!(legacy.download_custom_folder, None);
+        assert_eq!(legacy.preview_custom_folder, None);
         let unseen: Settings = serde_json::from_str(r#"{"hasSeenWelcome":false}"#).unwrap();
         assert!(!unseen.has_seen_welcome);
         let completed: Settings = serde_json::from_str(r#"{"hasSeenWelcome":true}"#).unwrap();
         assert!(completed.has_seen_welcome);
+    }
+
+    #[test]
+    fn storage_location_preferences_affect_equality_and_unique_paths() {
+        let base = Settings::default();
+        assert_eq!(
+            base.download_location,
+            StorageLocationPreset::WindowsDownloads
+        );
+        assert_eq!(base.preview_location, StorageLocationPreset::AbwFolder);
+
+        let mut modified = base.clone();
+        modified.download_location = StorageLocationPreset::AbwFolder;
+        assert!(!base.preferences_equal(&modified));
+
+        let mut custom = base.clone();
+        custom.preview_location = StorageLocationPreset::Custom;
+        custom.preview_custom_folder = Some(r"C:\Temp\Previews".to_owned());
+        assert!(!base.preferences_equal(&custom));
+
+        let dir = tempfile::tempdir().unwrap();
+        let first = unique_download_path_in_dir(dir.path(), "budget.xlsx");
+        assert_eq!(
+            first.file_name().and_then(|n| n.to_str()),
+            Some("budget.xlsx")
+        );
+        fs::write(&first, b"test").unwrap();
+        let second = unique_download_path_in_dir(dir.path(), "budget.xlsx");
+        assert_eq!(
+            second.file_name().and_then(|n| n.to_str()),
+            Some("budget (1).xlsx")
+        );
     }
 
     #[test]

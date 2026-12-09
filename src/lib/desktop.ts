@@ -5,6 +5,7 @@ import type {
   DownloadRecord,
   DownloadsStorageStats,
   Settings,
+  StoragePaths,
   WorkbookImage,
   WorkbookPreview,
   WorkbookSheet,
@@ -237,10 +238,31 @@ export async function openDownload(id: string): Promise<void> {
   }
 }
 
-export async function openDownloadsFolder(): Promise<void> {
+export async function openDownloadsFolder(
+  target?: "downloads" | "previews" | "abw",
+): Promise<void> {
   if (desktopRuntime) {
-    await invokeDesktop("open_downloads_folder");
+    await invokeDesktop("open_downloads_folder", { target: target ?? null });
   }
+}
+
+export async function getStoragePaths(): Promise<StoragePaths> {
+  if (!desktopRuntime) {
+    return {
+      windowsDownloadsDir: "C:\\Users\\Demo\\Downloads",
+      abwFolderDir: "C:\\Users\\Demo\\AppData\\Roaming\\ABW\\downloads",
+    };
+  }
+  return invokeDesktop<StoragePaths>("get_storage_paths");
+}
+
+export async function pickStorageFolder(initialPath?: string | null): Promise<string | null> {
+  if (!desktopRuntime) {
+    return null;
+  }
+  return invokeDesktop<string | null>("pick_storage_folder", {
+    initialPath: initialPath ?? null,
+  });
 }
 
 export async function revealDownload(id: string): Promise<void> {

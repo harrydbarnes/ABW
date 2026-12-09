@@ -7,6 +7,8 @@ import {
   type AppUpdateState,
   type DownloadsStorageStats,
   type Settings,
+  type StorageLocationPreset,
+  type StoragePaths,
 } from "../../types";
 
 export interface WorkspaceDiagnostics {
@@ -28,12 +30,14 @@ interface Props {
   diagnostics?: WorkspaceDiagnostics;
   downloadsStats: DownloadsStorageStats | null;
   settings: Settings;
+  storagePaths: StoragePaths | null;
   updateState: AppUpdateState;
   onChange: (next: Settings) => void;
   onCheckForUpdates: () => void;
   onClearUnpinnedDownloads: () => void;
   onInstallUpdate: () => void;
-  onOpenDownloadsFolder: () => void;
+  onOpenDownloadsFolder: (target?: "downloads" | "previews" | "abw") => void;
+  onPickStorageFolder: (initialPath?: string | null) => Promise<string | null>;
   onPreviewOnboarding: () => void;
   onResetApp: () => void;
   onTestNotification: () => void;
@@ -126,18 +130,43 @@ function AnimatedSettingItem({
   );
 }
 
+function resolveLocationDisplayPath(
+  preset: StorageLocationPreset,
+  customFolder: string | null,
+  storagePaths: StoragePaths | null,
+  defaultLabel: string,
+): string {
+  if (preset === "windowsDownloads") {
+    return storagePaths?.windowsDownloadsDir || "Windows Downloads folder";
+  }
+  if (preset === "abwFolder") {
+    return storagePaths?.abwFolderDir || "ABW folder";
+  }
+  return customFolder?.trim() || defaultLabel;
+}
+
+function normalizeFolderCompare(path: string | null | undefined): string {
+  return String(path ?? "")
+    .trim()
+    .replace(/\//g, "\\")
+    .replace(/\\+$/, (match, offset, full) => (offset > 0 && full[offset - 1] === ":" ? match : ""))
+    .toLowerCase();
+}
+
 export default memo(function SettingsPanel({
   appVersion,
   clearingDownloads,
   diagnostics,
   downloadsStats,
   settings,
+  storagePaths,
   updateState,
   onChange,
   onCheckForUpdates,
   onClearUnpinnedDownloads,
   onInstallUpdate,
   onOpenDownloadsFolder,
+  onPickStorageFolder,
   onPreviewOnboarding,
   onResetApp,
   onTestNotification,
@@ -145,6 +174,7 @@ export default memo(function SettingsPanel({
   const [searchQuery, setSearchQuery] = useState("");
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [confirmCleanupOpen, setConfirmCleanupOpen] = useState(false);
+  const [browsingKind, setBrowsingKind] = useState<"download" | "preview" | null>(null);
   const query = searchQuery.trim();
 
   useEffect(() => {
@@ -281,7 +311,7 @@ export default memo(function SettingsPanel({
   const showDownloadNotifications = matchesSearch(
     query,
     "Download complete notifications",
-    "Show a Windows notification when a file from Wrike has been saved into ABW Files.",
+    "Show a Windows notification when a file downloaded from Wrike finishes saving.",
   );
   const showWrikeNotifications = matchesSearch(
     query,
@@ -297,25 +327,105 @@ export default memo(function SettingsPanel({
   const showNotificationsSection =
     showNotificationsHeader || showDownloadNotifications || showWrikeNotifications;
 
+  const resolvedDownloadPath = resolveLocationDisplayPath(
+    settings.downloadLocation,
+    settings.downloadCustomFolder,
+    storagePaths,
+    "Windows Downloads folder",
+  );
+  const resolvedPreviewPath = resolveLocationDisplayPath(
+    settings.previewLocation,
+    settings.previewCustomFolder,
+    storagePaths,
+    "ABW folder",
+  );
+
+  const showDownloadLocation = matchesSearch(
+    query,
+    "Downloaded files folder",
+    "Where files are saved when downloaded from Wrike (such as More options -> Download).",
+    "Windows Downloads",
+    "ABW folder",
+    "Browse",
+    resolvedDownloadPath,
+  );
+  const showPreviewLocation = matchesSearch(
+    query,
+    "Previewed files folder",
+    "Where files are stored when opened directly in ABW's file previewer.",
+    "ABW folder",
+    "Windows Downloads",
+    "Browse",
+    resolvedPreviewPath,
+  );
   const showOpenDownloaded = matchesSearch(
     query,
     "Open downloaded files automatically",
-    "Automatically open each downloaded file in its default Windows application as soon as it is saved into ABW Files.",
+    "Automatically open each downloaded file in its default Windows application as soon as it finishes downloading.",
   );
   const showDownloadsCleanup = matchesSearch(
     query,
+    "ABW folder storage",
     "Downloads storage",
-    "Open downloads folder",
+    "Open ABW folder",
+    "Clean up unpinned files",
     "Clean up unpinned downloads",
     "Pinned files are kept during cleanup.",
   );
   const showFileManagementHeader = matchesSearch(
     query,
     "File management",
-    "ABW stores intercepted downloads in its per-user application data directory. Files can always be opened in Windows from the preview pane.",
+    "Choose where downloaded and previewed files are saved, and manage ABW's internal storage.",
   );
   const showFileManagementSection =
-    showFileManagementHeader || showOpenDownloaded || showDownloadsCleanup;
+    showFileManagementHeader ||
+    showDownloadLocation ||
+    showPreviewLocation ||
+    showOpenDownloaded ||
+    showDownloadsCleanup;
+
+  async function browseFolder(kind: "download" | "preview") {
+    if (browsingKind) return;
+    setBrowsingKind(kind);
+    try {
+      const initialPath = kind === "download" ? resolvedDownloadPath : resolvedPreviewPath;
+      const picked = await onPickStorageFolder(initialPath);
+      if (!picked) {
+        return;
+      }
+      const normalizedPicked = normalizeFolderCompare(picked);
+      let nextPreset: StorageLocationPreset = "custom";
+      let nextCustom: string | null = picked;
+      if (
+        storagePaths?.windowsDownloadsDir &&
+        normalizedPicked === normalizeFolderCompare(storagePaths.windowsDownloadsDir)
+      ) {
+        nextPreset = "windowsDownloads";
+        nextCustom = null;
+      } else if (
+        storagePaths?.abwFolderDir &&
+        normalizedPicked === normalizeFolderCompare(storagePaths.abwFolderDir)
+      ) {
+        nextPreset = "abwFolder";
+        nextCustom = null;
+      }
+      if (kind === "download") {
+        onChange({
+          ...settings,
+          downloadLocation: nextPreset,
+          downloadCustomFolder: nextCustom,
+        });
+      } else {
+        onChange({
+          ...settings,
+          previewLocation: nextPreset,
+          previewCustomFolder: nextCustom,
+        });
+      }
+    } finally {
+      setBrowsingKind(null);
+    }
+  }
 
   const showThemeSection = matchesSearch(
     query,
@@ -623,7 +733,7 @@ export default memo(function SettingsPanel({
           <AnimatedSettingItem visible={showDownloadNotifications || showNotificationsHeader}>
             <SettingToggle
               checked={settings.downloadNotifications}
-              description="Show a Windows notification when a file from Wrike has been saved into ABW Files."
+              description="Show a Windows notification when a file downloaded from Wrike finishes saving."
               label="Download complete notifications"
               onChange={(downloadNotifications) => onChange({ ...settings, downloadNotifications })}
               query={query}
@@ -664,14 +774,62 @@ export default memo(function SettingsPanel({
             <p>
               <HighlightText
                 query={query}
-                text="ABW stores intercepted downloads in its per-user application data directory. Files can always be opened in Windows from the preview pane."
+                text="Choose where downloaded and previewed files are saved, and manage ABW's internal storage."
               />
             </p>
           </div>
+          <AnimatedSettingItem visible={showDownloadLocation || showFileManagementHeader}>
+            <FolderLocationSetting
+              browsing={browsingKind === "download"}
+              description="Where files are saved when downloaded from Wrike (such as More options -> Download)."
+              label="Downloaded files folder"
+              location={settings.downloadLocation}
+              onBrowse={() => void browseFolder("download")}
+              onOpenFolder={() => onOpenDownloadsFolder("downloads")}
+              onSelectPreset={(preset) =>
+                onChange({
+                  ...settings,
+                  downloadLocation: preset,
+                  downloadCustomFolder:
+                    preset === "custom" ? settings.downloadCustomFolder : null,
+                })
+              }
+              presets={[
+                { id: "windowsDownloads", label: "Windows Downloads" },
+                { id: "abwFolder", label: "ABW folder" },
+              ]}
+              query={query}
+              resolvedPath={resolvedDownloadPath}
+            />
+          </AnimatedSettingItem>
+          <AnimatedSettingItem visible={showPreviewLocation || showFileManagementHeader}>
+            <FolderLocationSetting
+              browsing={browsingKind === "preview"}
+              description="Where files are stored when opened directly in ABW's file previewer."
+              label="Previewed files folder"
+              location={settings.previewLocation}
+              onBrowse={() => void browseFolder("preview")}
+              onOpenFolder={() => onOpenDownloadsFolder("previews")}
+              onSelectPreset={(preset) =>
+                onChange({
+                  ...settings,
+                  previewLocation: preset,
+                  previewCustomFolder:
+                    preset === "custom" ? settings.previewCustomFolder : null,
+                })
+              }
+              presets={[
+                { id: "abwFolder", label: "ABW folder" },
+                { id: "windowsDownloads", label: "Windows Downloads" },
+              ]}
+              query={query}
+              resolvedPath={resolvedPreviewPath}
+            />
+          </AnimatedSettingItem>
           <AnimatedSettingItem visible={showOpenDownloaded || showFileManagementHeader}>
             <SettingToggle
               checked={settings.openDownloadedFilesAutomatically}
-              description="Automatically open each downloaded file in its default Windows application as soon as it is saved into ABW Files."
+              description="Automatically open each downloaded file in its default Windows application as soon as it finishes downloading."
               label="Open downloaded files automatically"
               onChange={(openDownloadedFilesAutomatically) =>
                 onChange({ ...settings, openDownloadedFilesAutomatically })
@@ -682,20 +840,20 @@ export default memo(function SettingsPanel({
           <AnimatedSettingItem visible={showDownloadsCleanup || showFileManagementHeader}>
             <div className="notification-note">
               <div>
-                <h3><HighlightText query={query} text="Downloads storage" /></h3>
+                <h3><HighlightText query={query} text="ABW folder storage" /></h3>
                 <p>
                   {downloadsStats
-                    ? `${downloadsStats.totalFiles} downloaded ${downloadsStats.totalFiles === 1 ? "file" : "files"} (${formatStorageBytes(downloadsStats.totalBytes)}) · ${downloadsStats.pinnedFiles} pinned · ${formatStorageBytes(downloadsStats.unpinnedBytes)} unpinned.`
-                    : "ABW stores intercepted downloads in its per-user application data directory. Pinned files are kept during cleanup."}
+                    ? `${downloadsStats.totalFiles} ${downloadsStats.totalFiles === 1 ? "file" : "files"} (${formatStorageBytes(downloadsStats.totalBytes)}) stored in ABW's folder · ${downloadsStats.pinnedFiles} pinned · ${formatStorageBytes(downloadsStats.unpinnedBytes)} unpinned.`
+                    : "Files stored in ABW's internal folder. Pinned files are kept during cleanup."}
                 </p>
               </div>
               <div className="storage-actions">
                 <button
                   className="secondary-action"
-                  onClick={onOpenDownloadsFolder}
+                  onClick={() => onOpenDownloadsFolder("abw")}
                   type="button"
                 >
-                  <HighlightText query={query} text="Open downloads folder" />
+                  <HighlightText query={query} text="Open ABW folder" />
                 </button>
                 <button
                   className="secondary-action"
@@ -705,7 +863,7 @@ export default memo(function SettingsPanel({
                 >
                   <HighlightText
                     query={query}
-                    text={clearingDownloads ? "Cleaning up..." : "Clean up unpinned downloads"}
+                    text={clearingDownloads ? "Cleaning up..." : "Clean up unpinned files"}
                   />
                 </button>
               </div>
@@ -854,12 +1012,12 @@ export default memo(function SettingsPanel({
           aria-label="Confirm downloads cleanup"
         >
           <div className="reset-confirm-modal" onClick={(event) => event.stopPropagation()}>
-            <h2>Clean up unpinned downloads?</h2>
+            <h2>Clean up unpinned files in ABW&apos;s folder?</h2>
             <p>
               This will permanently remove {unpinnedCount}{" "}
               {unpinnedCount === 1 ? "unpinned file" : "unpinned files"} (
-              {formatStorageBytes(downloadsStats?.unpinnedBytes ?? 0)}) from ABW&apos;s downloads
-              folder. Pinned files will be kept.
+              {formatStorageBytes(downloadsStats?.unpinnedBytes ?? 0)}) from ABW&apos;s internal
+              folder. Pinned files and files saved to Windows Downloads or custom folders are kept.
             </p>
             <div className="reset-confirm-actions">
               <button
@@ -1535,6 +1693,81 @@ function DictionarySettings({
       ) : (
         <p className="dictionary-empty">No custom words yet.</p>
       )}
+    </div>
+  );
+}
+
+function FolderLocationSetting({
+  browsing,
+  description,
+  label,
+  location,
+  presets,
+  query = "",
+  resolvedPath,
+  onBrowse,
+  onOpenFolder,
+  onSelectPreset,
+}: {
+  browsing: boolean;
+  description: string;
+  label: string;
+  location: StorageLocationPreset;
+  presets: Array<{ id: Exclude<StorageLocationPreset, "custom">; label: string }>;
+  query?: string;
+  resolvedPath: string;
+  onBrowse: () => void;
+  onOpenFolder: () => void;
+  onSelectPreset: (preset: StorageLocationPreset) => void;
+}) {
+  return (
+    <div className="setting-folder-location">
+      <div className="setting-folder-info">
+        <strong>
+          <HighlightText query={query} text={label} />
+        </strong>
+        <small>
+          <HighlightText query={query} text={description} />
+        </small>
+        <div className="setting-folder-path" title={resolvedPath}>
+          <span className="setting-folder-path-label">Saving to:</span>
+          <code>
+            <HighlightText query={query} text={resolvedPath} />
+          </code>
+        </div>
+      </div>
+      <div className="setting-folder-controls" role="group" aria-label={label}>
+        <div className="setting-folder-presets">
+          {presets.map((preset) => (
+            <button
+              key={preset.id}
+              aria-pressed={location === preset.id}
+              className={`folder-preset-btn ${location === preset.id ? "active" : ""}`}
+              onClick={() => onSelectPreset(preset.id)}
+              type="button"
+            >
+              <HighlightText query={query} text={preset.label} />
+            </button>
+          ))}
+          <button
+            aria-pressed={location === "custom"}
+            className={`folder-preset-btn ${location === "custom" ? "active" : ""}`}
+            disabled={browsing}
+            onClick={onBrowse}
+            type="button"
+          >
+            <HighlightText query={query} text={browsing ? "Choosing…" : "Browse…"} />
+          </button>
+        </div>
+        <button
+          className="folder-open-btn"
+          onClick={onOpenFolder}
+          title="Open current folder in Explorer"
+          type="button"
+        >
+          Open folder
+        </button>
+      </div>
     </div>
   );
 }

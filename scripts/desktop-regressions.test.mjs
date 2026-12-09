@@ -1163,4 +1163,202 @@ test('approval attachments stay in Wrike native proofing viewer with an ABW Prev
   assert.equal(previewQueued.length, 0);
 });
 
+test('three-dots menu and explicit Download skip ABW preview and clear preview intent while card clicks still preview', () => {
+  const fnStart = source.indexOf('  const abwEventPathElements =');
+  const fnEnd = source.indexOf('  const abwPatchWindowOpen =', fnStart);
+  assert.ok(fnStart >= 0 && fnEnd > fnStart, 'Download vs preview click handler helpers must exist');
+  const handlerBlock = source.slice(fnStart, fnEnd);
+
+  class MockEl {
+    constructor({ tag = 'div', text = '', attrs = {}, children = [], shadowHost = null } = {}) {
+      this.tagName = tag.toUpperCase();
+      this.id = attrs.id || '';
+      this.textContent = text;
+      this.attrs = { ...attrs };
+      this.parentElement = null;
+      this.children = children;
+      this.shadowHost = shadowHost;
+      for (const ch of children) ch.parentElement = this;
+    }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); }
+    matches(sel) {
+      return sel.split(',').map((s) => s.trim()).some((part) => {
+        if (part === '#abw-proofing-switch-btn') return this.id === 'abw-proofing-switch-btn';
+        if (part === 'a' || part === 'button') return this.tagName === part.toUpperCase();
+        if (part === '[role="button"]' || part === '[role="link"]' || part === '[role="menuitem"]' || part === '[role="menu"]') {
+          return this.attrs.role === part.match(/"([^"]+)"/)?.[1];
+        }
+        if (part === '[aria-haspopup]') return Boolean(this.attrs['aria-haspopup']);
+        if (part === 'wrike-attachments-list-item' || part === 'wrike-attachments-list-item-wrapper') {
+          return this.tagName === part.toUpperCase();
+        }
+        if (part === '[data-application="attachment-list-item-download"]') {
+          return this.attrs['data-application'] === 'attachment-list-item-download';
+        }
+        if (part === '[data-application="file-list-expander"]') {
+          return this.attrs['data-application'] === 'file-list-expander';
+        }
+        return false;
+      });
+    }
+    closest(sel) {
+      for (let cur = this; cur; cur = cur.parentElement) {
+        if (cur.matches(sel)) return cur;
+      }
+      return null;
+    }
+    querySelector(sel) {
+      for (const ch of this.children) {
+        if (ch.matches(sel) || (sel.includes('wrike-attachments-filename') && ch.tagName === 'WRIKE-ATTACHMENTS-FILENAME')) {
+          return ch;
+        }
+        const nested = ch.querySelector?.(sel);
+        if (nested) return nested;
+      }
+      return null;
+    }
+  }
+
+  let previewTriggered = 0;
+  let previewQueued = 0;
+  let cancelled = 0;
+  let cleared = 0;
+
+  const keepDownloads = new Function(
+    'Element',
+    'abwScheduleThemeDetect',
+    'abwCancelQueuedPreviewDownload',
+    'abwClearPreviewIntent',
+    'abwControlLabel',
+    'abwSupportedFileName',
+    'abwDownloadWord',
+    'abwLooksLikeDownloadUrl',
+    'abwFindSupportedFileName',
+    'abwShouldUseNativeImageViewer',
+    'abwIsApprovalAttachment',
+    'abwFindAttachmentDownloadControl',
+    'abwTriggerDownloadForPreview',
+    'abwQueuePreviewDownload',
+    'abwProofingViewerSelector',
+    `let abwExpectingDownloadUntil = 0; ${handlerBlock}; return abwKeepDownloadsInWebview;`,
+  )(
+    MockEl,
+    () => {},
+    () => { cancelled += 1; },
+    () => { cleared += 1; },
+    (el) => [el?.getAttribute?.('aria-label'), el?.getAttribute?.('title'), el?.textContent].filter(Boolean).join(' ').trim(),
+    /[^\r\n]{1,180}[.](pdf|xlsx|docx)(?![a-z0-9])/i,
+    /download/i,
+    () => false,
+    (el) => (el?.textContent?.match(/[^\r\n]{1,180}[.](pdf|xlsx|docx)/i)?.[0] || ''),
+    () => false,
+    () => false,
+    (item) => item?.children?.find((c) => c.getAttribute?.('data-application') === 'attachment-list-item-download') || null,
+    () => { previewTriggered += 1; },
+    () => { previewQueued += 1; },
+    'wrike-proofing-app',
+  );
+
+  const taskActionsPanel = new MockEl({
+    tag: 'div',
+    attrs: { 'data-application': 'task-actions-panel' },
+  });
+  const fileNameSpan = new MockEl({
+    tag: 'wrike-attachments-filename',
+    text: 'ias_non_standard_Boots.xlsx',
+  });
+  const moreOptionsBtn = new MockEl({
+    tag: 'button',
+    attrs: { 'aria-label': 'More options', 'aria-haspopup': 'menu' },
+    text: '',
+  });
+  const attachmentItem = new MockEl({
+    tag: 'wrike-attachments-list-item',
+    text: 'ias_non_standard_Boots.xlsx',
+    children: [fileNameSpan, moreOptionsBtn],
+  });
+  taskActionsPanel.children.push(attachmentItem);
+  attachmentItem.parentElement = taskActionsPanel;
+
+  const menuDownloadBtn = new MockEl({ tag: 'button', attrs: { role: 'menuitem' }, text: 'Download' });
+  const menuEditBtn = new MockEl({ tag: 'button', attrs: { role: 'menuitem' }, text: 'Edit' });
+  const dropdownMenu = new MockEl({
+    tag: 'div',
+    attrs: { role: 'menu' },
+    children: [menuDownloadBtn, menuEditBtn],
+  });
+
+  // 1. Clicking three dots ("More options") via Shadow DOM path skips preview without clearing/marking
+  keepDownloads({
+    isTrusted: true,
+    target: attachmentItem,
+    composedPath: () => [moreOptionsBtn, attachmentItem, taskActionsPanel],
+    preventDefault() {},
+    stopPropagation() {},
+    stopImmediatePropagation() {},
+  });
+  assert.equal(previewTriggered, 0);
+  assert.equal(previewQueued, 0);
+  assert.equal(cancelled, 1);
+
+  // 2. Clicking "Download" inside the three-dots menu clears preview intent and does NOT preview
+  keepDownloads({
+    isTrusted: true,
+    target: menuDownloadBtn,
+    composedPath: () => [menuDownloadBtn, dropdownMenu],
+    preventDefault() {},
+    stopPropagation() {},
+    stopImmediatePropagation() {},
+  });
+  assert.equal(previewTriggered, 0);
+  assert.equal(previewQueued, 0);
+  assert.equal(cleared, 1);
+
+  // 3. Clicking "Edit" inside menu skips preview
+  keepDownloads({
+    isTrusted: true,
+    target: menuEditBtn,
+    composedPath: () => [menuEditBtn, dropdownMenu],
+    preventDefault() {},
+    stopPropagation() {},
+    stopImmediatePropagation() {},
+  });
+  assert.equal(previewTriggered, 0);
+  assert.equal(previewQueued, 0);
+
+  // 4. Clicking the filename/card still opens ABW preview even when outer panel has data-application="task-actions-panel"
+  keepDownloads({
+    isTrusted: true,
+    target: fileNameSpan,
+    composedPath: () => [fileNameSpan, attachmentItem, taskActionsPanel],
+    preventDefault() {},
+    stopPropagation() {},
+    stopImmediatePropagation() {},
+  });
+  assert.equal(previewQueued, 1);
+
+  // Check App.tsx gates PreviewPanel on record.previewed, and Settings/Rust wire both storage locations
+  const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(appSource, /record\.previewed\s*&&\s*\(record\.kind === "pdf"/);
+
+  const rustSource = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  assert.match(rustSource, /enum StorageLocationPreset/);
+  assert.match(rustSource, /fn default_download_location\(\) -> StorageLocationPreset \{\s*StorageLocationPreset::WindowsDownloads/);
+  assert.match(rustSource, /fn default_preview_location\(\) -> StorageLocationPreset \{\s*StorageLocationPreset::AbwFolder/);
+  assert.match(rustSource, /url\.host_str\(\) == Some\("clear"\)/);
+  assert.match(rustSource, /fn resolve_save_dir\(/);
+  assert.match(rustSource, /async fn get_storage_paths\(/);
+  assert.match(rustSource, /async fn pick_storage_folder\(/);
+
+  const settingsSource = readFileSync(new URL('../src/features/settings/SettingsPanel.tsx', import.meta.url), 'utf8');
+  assert.match(settingsSource, /Downloaded files folder/);
+  assert.match(settingsSource, /Previewed files folder/);
+  assert.match(settingsSource, /Windows Downloads/);
+  assert.match(settingsSource, /ABW folder/);
+  assert.match(settingsSource, /Browse…/);
+});
+
 

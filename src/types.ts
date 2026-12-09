@@ -12,7 +12,15 @@ export interface DownloadRecord {
   sourceUrl: string | null;
   sourceLabel: string;
   previewed?: boolean;
+  filePath?: string | null;
   demo?: boolean;
+}
+
+export type StorageLocationPreset = "windowsDownloads" | "abwFolder" | "custom";
+
+export interface StoragePaths {
+  windowsDownloadsDir: string | null;
+  abwFolderDir: string;
 }
 
 export interface FavoriteTicket {
@@ -58,6 +66,10 @@ export interface Settings {
   suspendInactiveTabsMinutes: number;
   suspendSelectedTabOnLocalScreens: boolean;
   theme: AppThemeId;
+  downloadLocation: StorageLocationPreset;
+  downloadCustomFolder: string | null;
+  previewLocation: StorageLocationPreset;
+  previewCustomFolder: string | null;
   customDictionary: string[];
   startupTabUrls: string[];
   pinnedDownloadIds: string[];

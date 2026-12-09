@@ -1737,16 +1737,19 @@
     window.addEventListener("pagehide", abwHidePreviewLoading);
     window.__abwPreviewLoadingListeners = true;
   }
-  const abwMarkPreviewIntent = () => {
+  const abwSendPreviewIntent = (action) => {
     if (abwAutoDownload || !abwIsWrikeHost()) return;
+    const url = `abw-preview-intent://${action}`;
     if (document.readyState && document.readyState !== "complete") {
       if (typeof abwEmitScheme === "function") {
-        abwEmitScheme("abw-preview-intent://mark");
+        abwEmitScheme(url);
       }
       return;
     }
-    window.location.href = "abw-preview-intent://mark";
+    window.location.href = url;
   };
+  const abwMarkPreviewIntent = () => abwSendPreviewIntent("mark");
+  const abwClearPreviewIntent = () => abwSendPreviewIntent("clear");
   const abwCancelQueuedPreviewDownload = () => {
     window.clearInterval(abwPreviewDownloadTimer);
     abwPreviewDownloadRequest += 1;
@@ -2065,21 +2068,160 @@
       abwSyncProofingSwitchButton();
     });
   };
+  const abwEventPathElements = (event) => {
+    const path = typeof event?.composedPath === "function" ? event.composedPath() : [];
+    const elements = path.filter((node) => node instanceof Element);
+    if (!elements.length && event?.target instanceof Element) {
+      for (let current = event.target; current; current = current.parentElement) {
+        elements.push(current);
+      }
+    }
+    return elements;
+  };
+  const abwFindInPath = (elements, selector) => {
+    for (const el of elements) {
+      if (el.matches?.(selector)) return el;
+    }
+    for (const el of elements) {
+      const closest = el.closest?.(selector);
+      if (closest) return closest;
+    }
+    return null;
+  };
+  const abwMenuContainerSelector =
+    '[role="menu"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="listbox"], wrike-menu, wrike-dropdown-menu, [class*="context-menu" i], [class*="dropdown-menu" i]';
+  const abwActionAttrSelector =
+    '[aria-haspopup], [data-application*="more" i], [data-application*="menu" i], [data-application*="action" i], [data-application*="edit" i], [data-application*="delete" i], [data-application*="remove" i], [data-application*="upload" i], [data-application*="rename" i]';
+  const abwNonPreviewActionLabelPattern =
+    /^(?:\.{2,3}|…|⋯|⋮)$|\b(?:more\s*options?|more\s*actions?|options|actions|menu|edit|delete|remove|upload(?:\s+new\s+version)?|rename|approve|reject)\b/i;
+  const abwControlActionMetadata = (control) =>
+    [
+      control?.getAttribute?.("aria-label"),
+      control?.getAttribute?.("title"),
+      control?.getAttribute?.("data-tooltip"),
+      control?.getAttribute?.("data-testid"),
+      control?.getAttribute?.("data-application"),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+  const abwIsExplicitDownloadClick = (elements, target, control, inMenuContainer, attachmentItem) => {
+    if (abwFindInPath(elements, '[data-application="attachment-list-item-download"]')) {
+      return { isDownload: true, link: target.closest?.("a") || control?.closest?.("a") || control?.querySelector?.("a") || null };
+    }
+    if (inMenuContainer) {
+      const menuItem =
+        abwFindInPath(
+          elements,
+          '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], a, button, [role="button"]'
+        ) || target;
+      const menuLabel = abwControlLabel(menuItem);
+      const menuLink = menuItem?.closest?.("a") || menuItem?.querySelector?.("a") || null;
+      return {
+        isDownload: menuLabel.length <= 120 && /\bdownload\b/i.test(menuLabel),
+        link: menuLink,
+      };
+    }
+    const candidate = control;
+    if (!candidate) {
+      return { isDownload: false, link: null };
+    }
+    const label = abwControlLabel(candidate);
+    const link = candidate.closest?.("a") || candidate.querySelector?.("a") || null;
+    const ownMeta = abwControlActionMetadata(candidate);
+    const hasDownloadAttr = candidate.hasAttribute?.("download") || link?.hasAttribute?.("download");
+    const hasExplicitDownloadLabel =
+      /\bdownload\b/i.test(ownMeta) ||
+      (candidate !== attachmentItem && !abwSupportedFileName.test(label) && abwDownloadWord.test(label));
+    if (hasDownloadAttr || hasExplicitDownloadLabel) {
+      return { isDownload: true, link };
+    }
+    if (!attachmentItem && link && abwLooksLikeDownloadUrl(link.getAttribute?.("href") || link.href)) {
+      return { isDownload: true, link };
+    }
+    return { isDownload: false, link };
+  };
+  const abwIsNonPreviewActionClick = (elements, target, control, inMenuContainer, attachmentItem) => {
+    if (inMenuContainer) {
+      return true;
+    }
+    for (const el of elements) {
+      if (el === attachmentItem) break;
+      if (el.matches?.(abwActionAttrSelector)) {
+        return true;
+      }
+      if (el === control) break;
+    }
+    if (!control || control === attachmentItem) {
+      return false;
+    }
+    const combinedLabel = [abwControlLabel(control), target !== control ? abwControlLabel(target) : ""]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+    if (!abwSupportedFileName.test(combinedLabel) && abwNonPreviewActionLabelPattern.test(combinedLabel)) {
+      return true;
+    }
+    const controlText = (control.textContent || "").trim();
+    const isIconOnlyActionButton =
+      (control.tagName === "BUTTON" || control.getAttribute?.("role") === "button") &&
+      !controlText &&
+      !abwSupportedFileName.test(combinedLabel) &&
+      !control.querySelector?.("img, wrike-attachments-filename");
+    return Boolean(isIconOnlyActionButton);
+  };
   const abwKeepDownloadsInWebview = (event) => {
     if (!event.isTrusted) return;
     abwScheduleThemeDetect(220);
-    const target = event.target instanceof Element ? event.target : null;
+    const elements = abwEventPathElements(event);
+    const target = elements[0] || (event.target instanceof Element ? event.target : null);
     if (!target) return;
-    if (target.id === "abw-proofing-switch-btn" || target.closest("#abw-proofing-switch-btn")) {
+    if (target.id === "abw-proofing-switch-btn" || abwFindInPath(elements, "#abw-proofing-switch-btn")) {
       return;
     }
-    if (target.closest('[data-application="file-list-expander"], wrike-checkbox-v2, input[type="checkbox"]')) {
+    if (
+      abwFindInPath(
+        elements,
+        '[data-application="file-list-expander"], wrike-checkbox-v2, input[type="checkbox"], [role="checkbox"]'
+      )
+    ) {
       abwCancelQueuedPreviewDownload();
       return;
     }
-    const attachmentItem = target.closest('wrike-attachments-list-item, wrike-attachments-list-item-wrapper');
-    if (attachmentItem && !target.closest('[data-application="attachment-list-item-download"]')) {
-      const rawName = (attachmentItem.querySelector('wrike-attachments-filename')?.textContent || "").trim();
+    const attachmentItem = abwFindInPath(
+      elements,
+      "wrike-attachments-list-item, wrike-attachments-list-item-wrapper"
+    );
+    const control = abwFindInPath(
+      elements,
+      'a, button, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]'
+    );
+    const inMenuContainer = Boolean(abwFindInPath(elements, abwMenuContainerSelector));
+    const downloadMatch = abwIsExplicitDownloadClick(
+      elements,
+      target,
+      control,
+      inMenuContainer,
+      attachmentItem
+    );
+    if (downloadMatch.isDownload) {
+      abwCancelQueuedPreviewDownload();
+      if (typeof abwClearPreviewIntent === "function") {
+        abwClearPreviewIntent();
+      }
+      abwExpectingDownloadUntil = Date.now() + 5000;
+      if (downloadMatch.link) {
+        downloadMatch.link.removeAttribute("target");
+        downloadMatch.link.setAttribute("download", "");
+      }
+      return;
+    }
+    if (abwIsNonPreviewActionClick(elements, target, control, inMenuContainer, attachmentItem)) {
+      abwCancelQueuedPreviewDownload();
+      return;
+    }
+    if (attachmentItem) {
+      const rawName = (attachmentItem.querySelector?.("wrike-attachments-filename")?.textContent || "").trim();
       const matchedName = rawName.match(abwSupportedFileName)?.[0]?.trim() || abwFindSupportedFileName(attachmentItem);
       if (matchedName) {
         if (abwShouldUseNativeImageViewer(matchedName) || abwIsApprovalAttachment(attachmentItem, target)) {
@@ -2101,19 +2243,8 @@
       }
       return;
     }
-    const control = target.closest('a, button, [role="button"], [role="link"]');
     if (!control) return;
-    const label = abwControlLabel(control);
-    const link = control.closest('a') || control.querySelector('a');
-    if (abwDownloadWord.test(label) || abwLooksLikeDownloadUrl(link?.href)) {
-      abwExpectingDownloadUntil = Date.now() + 5000;
-      if (link) {
-        link.removeAttribute("target");
-        link.setAttribute("download", "");
-      }
-      return;
-    }
-    if (target.closest(abwProofingViewerSelector)) {
+    if (abwFindInPath(elements, abwProofingViewerSelector)) {
       abwCancelQueuedPreviewDownload();
       return;
     }

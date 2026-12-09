@@ -25,6 +25,7 @@ import {
   deleteDownload,
   focusWrikeTab,
   getDownloadsStorageStats,
+  getStoragePaths,
   installAppUpdate,
   launchWrike,
   hideWrike,
@@ -35,6 +36,7 @@ import {
   navigateWrikeTab,
   notifyUpdateAvailable,
   openDownloadsFolder,
+  pickStorageFolder,
   resetApp,
   resizeWrikeTabs,
   resumeWrikeTab,
@@ -83,6 +85,7 @@ import type {
   FavoriteTicket,
   FileFilter,
   Settings,
+  StoragePaths,
   VisitHistoryEntry,
   WrikeSession,
 } from "./types";
@@ -272,6 +275,7 @@ export function App() {
   const suspendedTabIdsRef = useRef<Set<string>>(new Set());
   suspendedTabIdsRef.current = new Set(suspendedTabIds);
   const [downloadsStats, setDownloadsStats] = useState<DownloadsStorageStats | null>(null);
+  const [storagePaths, setStoragePaths] = useState<StoragePaths | null>(null);
   const [clearingDownloads, setClearingDownloads] = useState(false);
   const [ticketModal, setTicketModal] = useState<"favorites" | "history" | null>(null);
   const [welcomeMode, setWelcomeMode] = useState<"first-launch" | "preview" | null>(null);
@@ -871,7 +875,10 @@ export function App() {
           current.some((item) => item.id === record.id) ? current : [record, ...current],
         );
         setSelectedId(record.id);
-        if (record.kind === "pdf" || record.kind === "spreadsheet" || record.kind === "image") {
+        if (
+          record.previewed &&
+          (record.kind === "pdf" || record.kind === "spreadsheet" || record.kind === "image")
+        ) {
           setIsTopbarActionsMenuOpen(false);
           setTicketModal(null);
           setCompactFilesPane("preview");
@@ -884,7 +891,7 @@ export function App() {
             });
           });
         } else if (!record.previewed) {
-          setNotice(`${record.fileName} is ready in Files.`);
+          setNotice(`Downloaded ${record.fileName}`);
         }
       }),
     );
@@ -1011,6 +1018,13 @@ export function App() {
       .then((stats) => {
         if (live) {
           setDownloadsStats(stats);
+        }
+      })
+      .catch(() => undefined);
+    void getStoragePaths()
+      .then((paths) => {
+        if (live) {
+          setStoragePaths(paths);
         }
       })
       .catch(() => undefined);
@@ -2404,10 +2418,17 @@ export function App() {
       .catch((error) => setNotice(`Unable to delete ${record.fileName}: ${String(error)}`));
   }, []);
 
-  const handleOpenDownloadsFolder = useCallback(() => {
-    void openDownloadsFolder().catch((error) =>
-      setNotice(`Unable to open downloads folder: ${String(error)}`),
+  const handleOpenDownloadsFolder = useCallback((target?: "downloads" | "previews" | "abw") => {
+    void openDownloadsFolder(target).catch((error) =>
+      setNotice(`Unable to open folder: ${String(error)}`),
     );
+  }, []);
+
+  const handlePickStorageFolder = useCallback((initialPath?: string | null) => {
+    return pickStorageFolder(initialPath).catch((error) => {
+      setNotice(`Unable to choose folder: ${String(error)}`);
+      return null;
+    });
   }, []);
 
   const handleClearUnpinnedDownloads = useCallback(() => {
@@ -3432,12 +3453,14 @@ export function App() {
                 }}
                 downloadsStats={downloadsStats}
                 settings={settings}
+                storagePaths={storagePaths}
                 updateState={appUpdate}
                 onChange={(next) => void updateSettings(next)}
                 onCheckForUpdates={() => void runUpdateCheck(true)}
                 onClearUnpinnedDownloads={handleClearUnpinnedDownloads}
                 onInstallUpdate={() => void startUpdateInstall()}
                 onOpenDownloadsFolder={handleOpenDownloadsFolder}
+                onPickStorageFolder={handlePickStorageFolder}
                 onPreviewOnboarding={() => setWelcomeMode("preview")}
                 onResetApp={() => void handleResetApp()}
                 onTestNotification={() => void testNotification()}
