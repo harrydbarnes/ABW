@@ -15,19 +15,27 @@ if ((Test-Path $directory) -or (Test-Path $preferenceKey) -or
     throw 'Refusing to overwrite an existing ABW installation or startup preference.'
 }
 function Wait-SmokeExecutableReady([string] $Path, [string] $InstallDir) {
-    $deadline = (Get-Date).AddSeconds(20)
+    Start-Sleep -Milliseconds 1500
+    $deadline = (Get-Date).AddSeconds(25)
     $resolvedDir = $InstallDir.TrimEnd('\', '/')
     while ((Get-Date) -lt $deadline) {
-        $running = Get-CimInstance Win32_Process -Filter "Name = 'ABW.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $running = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
             $_.ExecutablePath -and $_.ExecutablePath.StartsWith($resolvedDir, [StringComparison]::OrdinalIgnoreCase)
         }
         if (-not $running -and (Test-Path -LiteralPath $Path)) {
-            try {
-                $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-                $stream.Dispose()
-                return
-            } catch {
+            $locked = $false
+            $binaries = @(Get-ChildItem -LiteralPath $resolvedDir -Include '*.exe', '*.dll' -File -Recurse -ErrorAction SilentlyContinue)
+            if ($binaries.Count -eq 0) { $binaries = @(Get-Item -LiteralPath $Path) }
+            foreach ($bin in $binaries) {
+                try {
+                    $stream = [IO.File]::Open($bin.FullName, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+                    $stream.Dispose()
+                } catch {
+                    $locked = $true
+                    break
+                }
             }
+            if (-not $locked) { return }
         }
         Start-Sleep -Milliseconds 250
     }
@@ -41,7 +49,17 @@ function Invoke-Setup([string[]] $Arguments, [string] $Scenario) {
     try {
         $process = Start-Process -FilePath $script:setupPath -ArgumentList $Arguments -WindowStyle Hidden -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath -PassThru
         $null = $process.Handle
-        if (-not $process.WaitForExit(180000)) { throw 'Installer timed out.' }
+        if (-not $process.WaitForExit(60000)) {
+            $outText = if (Test-Path -LiteralPath $stdoutPath) { (Get-Content -LiteralPath $stdoutPath -Raw).Trim() } else { '' }
+            $errText = if (Test-Path -LiteralPath $stderrPath) { (Get-Content -LiteralPath $stderrPath -Raw).Trim() } else { '' }
+            $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+                $_.ProcessId -eq $process.Id -or ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($directory, [StringComparison]::OrdinalIgnoreCase))
+            } | ForEach-Object { "$($_.ProcessId):$($_.Name)" }
+            $windows = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | ForEach-Object { "$($_.Id):$($_.ProcessName):$($_.MainWindowTitle)" }
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            Write-Warning "Installer '$Scenario' timed out. stdout=[$outText] stderr=[$errText] procs=[$($procs -join '; ')] windows=[$($windows -join '; ')]"
+            throw 'Installer timed out.'
+        }
         $timer.Stop()
         if ($process.ExitCode -ne 0) {
             $outText = if (Test-Path -LiteralPath $stdoutPath) { (Get-Content -LiteralPath $stdoutPath -Raw).Trim() } else { '' }
