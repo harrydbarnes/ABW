@@ -538,7 +538,8 @@ test('injected file preview dismissal targets Wrike proofing viewer only and ign
 
   const poSource = readFileSync(new URL('../src-tauri/src/task-po.js', import.meta.url), 'utf8');
   assert.match(poSource, /wrike-proofing-app,\s*proofing-viewer,\s*#abw-preview-loading-overlay/);
-  assert.match(poSource, /button\.style\.zIndex\s*=\s*'2147483645'/);
+  assert.match(poSource, /button\.style\.zIndex\s*=\s*String\(baseZ\)/);
+  assert.match(poSource, /syncMenuOcclusion\(panel\)/);
 
   const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   const dlStart = appSource.indexOf('subscribeToDownloadCompleted(');
@@ -762,40 +763,76 @@ test('wake recovery resumes visible WebViews, installs ProcessFailed recovery, a
   assert.match(poSmoke, /assert\.ifError\(rejected\.error\)/);
 });
 
-test('task-po adds a "To Me" button with "To You!" tooltip next to Assignee and assigns within team', () => {
+test('task-po adds a "To Me" button anchored inside Assignee card and assigns both Assignee and team field cleanly', async () => {
   const po = readFileSync(new URL('../src-tauri/src/task-po.js', import.meta.url), 'utf8');
   assert.match(po, /toMeButton\.textContent = 'To Me'/);
   assert.match(po, /toMeButton\.title = 'To You!'/);
   assert.match(po, /findCustomFieldRow\(panel,\s*'Assigned within the team'\)/);
 
   const shadowFns = po.slice(po.indexOf('  function parentAcrossShadow(node)'), po.indexOf('  function syncPrismaLink('));
-  const assigneeFnStart = po.indexOf('  function cleanPersonName(raw)');
-  const assigneeFnEnd = po.indexOf('  function waitForCondition(', assigneeFnStart);
+  const menuFnStart = po.indexOf('  const menuOverlaySelector =');
+  const menuFnEnd = po.indexOf('  function sync()', menuFnStart);
+  assert.ok(menuFnStart >= 0 && menuFnEnd > menuFnStart);
+  const menuHelpersSource = po.slice(menuFnStart, menuFnEnd);
+  const assigneeFnStart = po.indexOf('  function positionToMeButton(section)');
+  const assigneeFnEnd = po.indexOf('  function isMenuOverlayElement(node)', assigneeFnStart);
   assert.ok(assigneeFnStart >= 0 && assigneeFnEnd > assigneeFnStart);
   const helpersSource = po.slice(assigneeFnStart, assigneeFnEnd);
 
-  function makeEl({ tag = 'div', text = '', attrs = {}, rect = { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }, children = [] } = {}) {
+  function makeEl({ tag = 'div', text = '', attrs = {}, rect = { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }, children = [], onClick } = {}) {
+    const classSet = new Set(String(attrs.class || '').split(/\s+/).filter(Boolean));
     const el = {
       tagName: tag.toUpperCase(),
       textContent: text,
       innerText: text,
       value: attrs.value ?? '',
       type: attrs.type ?? '',
+      className: String(attrs.class || ''),
+      isConnected: true,
       parentElement: null,
       children,
       style: {},
       shadowRoot: null,
+      classList: {
+        contains: (name) => classSet.has(name),
+        add: (name) => classSet.add(name),
+        remove: (name) => classSet.delete(name),
+        toggle: (name, force) => {
+          const next = force === undefined ? !classSet.has(name) : Boolean(force);
+          if (next) classSet.add(name);
+          else classSet.delete(name);
+          return next;
+        },
+      },
       getRootNode: () => el,
-      getAttribute: (k) => attrs[k] ?? null,
+      getAttribute: (k) => (k === 'class' ? Array.from(classSet).join(' ') : attrs[k] ?? null),
       setAttribute: (k, v) => { attrs[k] = v; },
+      removeAttribute: (k) => { delete attrs[k]; },
+      closest: () => null,
+      focus: () => {},
+      scrollIntoView: () => {},
+      dispatchEvent: () => true,
+      click: () => onClick?.(el),
       matches: (sel) => {
+        if (sel.includes('profile') && attrs['data-application'] === 'profile') return true;
+        if (sel.includes('.cdk-overlay-container') && classSet.has('cdk-overlay-container')) return true;
+        if (sel.includes('.cdk-overlay-pane') && classSet.has('cdk-overlay-pane')) return true;
+        if (sel.includes('[role="menu"]') && attrs.role === 'menu') return true;
+        if (sel.includes('[role="listbox"]') && attrs.role === 'listbox') return true;
+        if (sel.includes('[role="option"]') && attrs.role === 'option') return true;
         if (sel.includes('button') && (tag === 'button' || attrs.role === 'button')) return true;
         if (sel.includes('input') && tag === 'input') return true;
         return false;
       },
       contains: (other) => other === el || children.some((c) => c.contains(other)),
       getBoundingClientRect: () => rect,
-      remove: () => { el.parentElement = null; },
+      remove: () => {
+        if (el.parentElement?.children) {
+          el.parentElement.children = el.parentElement.children.filter((c) => c !== el);
+        }
+        el.parentElement = null;
+        el.isConnected = false;
+      },
       querySelector: () => null,
       querySelectorAll: (sel) => {
         const all = [];
@@ -807,77 +844,187 @@ test('task-po adds a "To Me" button with "To You!" tooltip next to Assignee and 
         };
         walk(el);
         if (sel === '*') return all;
-        return all.filter((n) => {
-          if (sel.includes('button') && (n.tagName === 'BUTTON' || n.getAttribute('role') === 'button')) return true;
-          if (sel.includes('input') && n.tagName === 'INPUT') return true;
-          if (sel.includes('[role="listbox"]') && n.getAttribute('role') === 'listbox') return true;
-          if (sel.includes('[role="option"]') && n.getAttribute('role') === 'option') return true;
-          if (sel.includes('[aria-label]') && n.getAttribute('aria-label')) return true;
-          return false;
-        });
+        return all.filter((n) => n.matches(sel) || (sel.includes('[aria-label]') && n.getAttribute('aria-label')));
       },
     };
     for (const ch of children) ch.parentElement = el;
     return el;
   }
 
+  let docBody;
+  let assigneeDropdown = null;
+  let teamDropdown = null;
   const labelEl = makeEl({ tag: 'div', text: 'Assignee', rect: { top: 120, left: 320, right: 380, bottom: 136, width: 60, height: 16 } });
-  const nameEl = makeEl({ tag: 'span', text: 'Harry Barnes', rect: { top: 140, left: 344, right: 440, bottom: 158, width: 96, height: 18 } });
+  const assigneeEmpty = makeEl({
+    tag: 'button',
+    text: 'Empty',
+    rect: { top: 140, left: 320, right: 440, bottom: 158, width: 120, height: 18 },
+    onClick: () => {
+      if (teamDropdown) teamDropdown.remove();
+      if (!assigneeDropdown.parentElement) {
+        docBody.children.push(assigneeDropdown);
+        assigneeDropdown.parentElement = docBody;
+        assigneeDropdown.isConnected = true;
+      }
+    },
+  });
   const assigneeCard = makeEl({
     tag: 'div',
-    text: 'Assignee\nHarry Barnes',
+    text: 'Assignee\nEmpty',
     rect: { top: 114, left: 312, right: 540, bottom: 164, width: 228, height: 50 },
-    children: [labelEl, nameEl],
+    children: [labelEl, assigneeEmpty],
   });
-  const fieldLabel = makeEl({ tag: 'div', text: 'Assigned within the team', rect: { top: 320, left: 260, right: 420, bottom: 342, width: 160, height: 22 } });
-  const fieldEmpty = makeEl({ tag: 'button', text: 'Empty', rect: { top: 318, left: 450, right: 700, bottom: 344, width: 250, height: 26 } });
+  const fieldLabelText = makeEl({ tag: 'span', text: 'Assigned within the team', rect: { top: 320, left: 260, right: 410, bottom: 342, width: 150, height: 22 } });
+  const labelInfoIcon = makeEl({ tag: 'span', text: '?', rect: { top: 322, left: 414, right: 428, bottom: 336, width: 14, height: 14 } });
+  const fieldLabelCol = makeEl({
+    tag: 'div',
+    rect: { top: 318, left: 256, right: 454, bottom: 344, width: 198, height: 26 },
+    children: [fieldLabelText, labelInfoIcon],
+  });
+  const fieldEmpty = makeEl({
+    tag: 'button',
+    text: 'Empty',
+    rect: { top: 318, left: 460, right: 700, bottom: 344, width: 240, height: 26 },
+    onClick: () => {
+      if (assigneeDropdown) assigneeDropdown.remove();
+      if (!teamDropdown.parentElement) {
+        docBody.children.push(teamDropdown);
+        teamDropdown.parentElement = docBody;
+        teamDropdown.isConnected = true;
+      }
+    },
+  });
   const fieldRow = makeEl({
     tag: 'div',
     text: 'Assigned within the team Empty',
     rect: { top: 316, left: 256, right: 710, bottom: 348, width: 454, height: 32 },
-    children: [fieldLabel, fieldEmpty],
+    children: [fieldLabelCol, fieldEmpty],
   });
   const panel = makeEl({
     tag: 'div',
     rect: { top: 40, left: 240, right: 900, bottom: 800, width: 660, height: 760 },
     children: [assigneeCard, fieldRow],
   });
-  const userOption = makeEl({ tag: 'div', attrs: { role: 'option' }, text: 'Harry Barnes', rect: { top: 360, left: 450, right: 680, bottom: 390, width: 230, height: 30 } });
-  const overlay = makeEl({
+  let assigneePicked = false;
+  let teamPicked = false;
+  const assigneeOption = makeEl({
+    tag: 'div',
+    attrs: { role: 'option' },
+    text: 'Harry Barnes',
+    rect: { top: 170, left: 320, right: 520, bottom: 200, width: 200, height: 30 },
+    onClick: () => {
+      assigneePicked = true;
+      assigneeEmpty.textContent = 'Harry Barnes';
+      assigneeCard.textContent = 'Assignee\nHarry Barnes';
+      assigneeDropdown.remove();
+    },
+  });
+  assigneeDropdown = makeEl({
+    tag: 'div',
+    attrs: { role: 'listbox', class: 'cdk-overlay-pane' },
+    rect: { top: 165, left: 315, right: 525, bottom: 240, width: 210, height: 75 },
+    children: [assigneeOption],
+  });
+  assigneeDropdown.isConnected = false;
+
+  const teamOption = makeEl({
+    tag: 'div',
+    attrs: { role: 'option' },
+    text: 'Harry Barnes',
+    rect: { top: 360, left: 450, right: 680, bottom: 390, width: 230, height: 30 },
+    onClick: () => {
+      teamPicked = true;
+      fieldEmpty.textContent = 'Harry Barnes';
+      teamDropdown.remove();
+    },
+  });
+  teamDropdown = makeEl({
     tag: 'div',
     attrs: { role: 'listbox' },
     rect: { top: 350, left: 445, right: 690, bottom: 440, width: 245, height: 90 },
-    children: [userOption],
+    children: [teamOption],
   });
-  const docBody = makeEl({ tag: 'body', children: [panel, overlay] });
-  const toMeButton = makeEl({ tag: 'button', text: 'To Me', rect: { top: 0, left: 0, right: 46, bottom: 18, width: 46, height: 18 } });
-  const host = { append: (el) => { el.parentElement = host; } };
+  teamDropdown.isConnected = false;
 
-  const helpers = new Function('document', 'location', 'localStorage', 'sessionStorage', 'innerWidth', 'toMeButton', `
+  const sidebarProfile = makeEl({
+    tag: 'div',
+    attrs: { 'aria-label': 'Harry Barnes' },
+    attrs2: {},
+    rect: { top: 40, left: 20, right: 60, bottom: 80, width: 40, height: 40 },
+  });
+  sidebarProfile.setAttribute('data-application', 'profile');
+  docBody = makeEl({ tag: 'body', children: [sidebarProfile, panel] });
+  const toMeButton = makeEl({ tag: 'button', text: 'To Me', rect: { top: 119, left: 488, right: 534, bottom: 137, width: 46, height: 18 } });
+  const button = makeEl({ tag: 'button', text: 'Review PO', rect: { top: 76, left: 780, right: 868, bottom: 102, width: 88, height: 26 } });
+  const prismaButton = makeEl({ tag: 'a', text: 'Open in Prisma', rect: { top: 44, left: 660, right: 760, bottom: 68, width: 100, height: 24 } });
+  const host = { append: (el) => { el.parentElement = host; el.isConnected = true; } };
+  host.append(prismaButton);
+  host.append(button);
+
+  const helpers = new Function('document', 'location', 'localStorage', 'sessionStorage', 'innerWidth', 'getComputedStyle', 'requestAnimationFrame', 'Element', 'MouseEvent', 'KeyboardEvent', 'toMeButton', 'button', 'prismaButton', `
+    let panel = null;
+    let cachedAnchor = null;
+    let toMePosRaf = 0;
     let toMeResetTimer = 0;
+    let assignToMeRunId = 0;
     let cachedAssigneeSection = null;
+    const copyToast = {};
     ${shadowFns}
+    ${menuHelpersSource}
     ${helpersSource}
-    return { resolveCurrentUserName, syncAssignToMe, findCustomFieldRow, findMatchingUserOption };
+    return {
+      setPanel: (p) => { panel = p; },
+      resolveCurrentUserName,
+      syncAssignToMe,
+      setToMeFeedback,
+      findCustomFieldRow,
+      findMatchingUserOption,
+      handleAssignToMeClick,
+      computeButtonZIndex,
+      syncMenuOcclusion,
+    };
   `)(
-    { body: docBody, querySelector: () => null, activeElement: null },
+    { body: docBody, documentElement: docBody, querySelector: () => null, activeElement: null },
     { hostname: 'app-eu.wrike.com' },
     { length: 0, getItem: () => null, setItem: () => {} },
     { length: 0, getItem: () => null },
     1200,
+    (el) => ({ display: 'block', visibility: 'visible', opacity: '1', zIndex: el === docBody ? 'auto' : (el.getAttribute('data-z') || 'auto') }),
+    () => 0,
+    function FakeElement() {},
+    function FakeMouseEvent() {},
+    function FakeKeyboardEvent() {},
     toMeButton,
+    button,
+    prismaButton,
   );
 
+  helpers.setPanel(panel);
   helpers.syncAssignToMe(panel, null, host);
   assert.equal(toMeButton.parentElement, host);
   assert.equal(toMeButton.style.top, '119px');
-  assert.equal(toMeButton.style.left, '488px');
-  const resolved = helpers.resolveCurrentUserName(panel, assigneeCard);
-  assert.equal(resolved, 'Harry Barnes');
+  assert.equal(toMeButton.style.right, '666px');
+  assert.equal(toMeButton.style.left, '');
+  assert.equal(toMeButton.style.maxWidth, '216px');
+  helpers.setToMeFeedback('✓ Assigned', '#176640', false, 0);
+  assert.equal(toMeButton.style.right, '666px');
+  assert.equal(helpers.resolveCurrentUserName(panel, assigneeCard), 'Harry Barnes');
+
   const foundField = helpers.findCustomFieldRow(panel, 'Assigned within the team');
   assert.equal(foundField.row, fieldRow);
-  const foundOption = helpers.findMatchingUserOption('Harry Barnes', fieldRow);
-  assert.equal(foundOption, userOption);
+
+  await helpers.handleAssignToMeClick();
+  assert.equal(assigneePicked, true);
+  assert.equal(teamPicked, true);
+  assert.equal(toMeButton.textContent, '✓ To Me');
+
+  const cdkContainer = makeEl({ tag: 'div', attrs: { class: 'cdk-overlay-container', 'data-z': '1000' }, rect: { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 } });
+  const nativeMenu = makeEl({ tag: 'div', attrs: { role: 'menu', 'data-z': '1000' }, text: 'Open in new tab', rect: { top: 70, left: 720, right: 890, bottom: 260, width: 170, height: 190 } });
+  docBody.children.push(cdkContainer, nativeMenu);
+  assert.ok(helpers.computeButtonZIndex(labelEl, docBody) < 1000);
+  helpers.syncMenuOcclusion(panel);
+  assert.equal(button.classList.contains('abw-menu-occluded'), true);
+  assert.equal(prismaButton.classList.contains('abw-menu-occluded'), false);
 });
 
 test('corner radius anchors to the main content edge next to the sidebar even when a right task pane is moved left', () => {

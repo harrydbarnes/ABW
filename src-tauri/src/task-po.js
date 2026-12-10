@@ -4,7 +4,7 @@
   style.textContent = `
     .abw-open-prisma {
       position: fixed;
-      z-index: 2147483645;
+      z-index: 20;
       display: inline-flex;
       align-items: center;
       white-space: nowrap;
@@ -27,10 +27,13 @@
     .abw-open-prisma:active { transform: translateY(0); box-shadow: none; }
     .abw-to-me-btn {
       position: fixed;
-      z-index: 2147483644;
+      z-index: 19;
       display: inline-flex;
       align-items: center;
       gap: 4px;
+      max-width: 140px;
+      overflow: hidden;
+      text-overflow: ellipsis;
       white-space: nowrap;
       padding: 1px 7px;
       border: 1px solid #c3ccd9;
@@ -49,6 +52,10 @@
     }
     .abw-to-me-btn:active { transform: translateY(0); box-shadow: none; }
     .abw-to-me-btn[aria-busy="true"] { opacity: .82; cursor: wait; }
+    .abw-menu-occluded {
+      visibility: hidden !important;
+      pointer-events: none !important;
+    }
     .abw-copy-toast {
       position: fixed;
       z-index: 2147483646;
@@ -69,7 +76,7 @@
     }
     .abw-check-po-btn {
       position: fixed;
-      z-index: 1000;
+      z-index: 20;
       display: inline-flex;
       align-items: center;
       gap: 6px;
@@ -480,11 +487,80 @@
     reserveTitleSpace(panel, innerWidth - rightPx - btnWidth - 10);
   }
 
+  const menuOverlaySelector = '.cdk-overlay-pane, [role="menu"], [role="listbox"], [role="tooltip"], wrike-popover, wrike-dropdown, wrike-popup, [class*="dropdown-menu" i], [class*="context-menu" i]';
+  function computeButtonZIndex(anchor, host) {
+    let maxPanelZ = 0;
+    try {
+      for (let cur = anchor; cur && cur !== host && cur !== document.documentElement; cur = parentAcrossShadow(cur)) {
+        const rawZ = getComputedStyle?.(cur)?.zIndex;
+        const parsedZ = rawZ && rawZ !== 'auto' ? Number.parseInt(rawZ, 10) : NaN;
+        if (Number.isFinite(parsedZ) && parsedZ > maxPanelZ) maxPanelZ = parsedZ;
+      }
+    } catch {}
+    let minOverlayZ = Infinity;
+    try {
+      for (const container of queryAllDeep(document.documentElement || document.body, `.cdk-overlay-container, ${menuOverlaySelector}`)) {
+        if (container === button || container === prismaButton || container === toMeButton) continue;
+        const isCdkContainer = container.classList?.contains?.('cdk-overlay-container');
+        if (!isCdkContainer) {
+          const rect = container.getBoundingClientRect?.();
+          if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+        }
+        const rawZ = getComputedStyle?.(container)?.zIndex;
+        const parsedZ = rawZ && rawZ !== 'auto' ? Number.parseInt(rawZ, 10) : NaN;
+        if (Number.isFinite(parsedZ) && parsedZ > maxPanelZ && parsedZ < minOverlayZ) {
+          minOverlayZ = parsedZ;
+        }
+      }
+    } catch {}
+    const desired = Math.max(20, maxPanelZ + 1);
+    return Number.isFinite(minOverlayZ) ? Math.min(desired, minOverlayZ - 1) : desired;
+  }
+  function getVisibleMenuRects(activePanel) {
+    const rects = [];
+    for (const el of queryAllDeep(document.documentElement || document.body, menuOverlaySelector)) {
+      if (el === button || el === prismaButton || el === toMeButton || el === copyToast) continue;
+      if (activePanel && (el === activePanel || el.contains?.(activePanel))) continue;
+      const rect = el.getBoundingClientRect?.();
+      if (!rect || rect.width < 12 || rect.height < 12) continue;
+      try {
+        const cs = getComputedStyle?.(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || Number.parseFloat(cs.opacity) === 0)) continue;
+      } catch {}
+      if (el.classList?.contains('cdk-overlay-pane')) {
+        const hasVisibleContent =
+          (el.textContent || '').trim().length > 0 ||
+          queryAllDeep(el, '[role="menu"], [role="listbox"], [role="option"], [role="menuitem"], button, a, input').some(
+            child => child.getBoundingClientRect?.().width > 0
+          );
+        if (!hasVisibleContent) continue;
+      }
+      rects.push(rect);
+    }
+    return rects;
+  }
+  function rectsOverlap(a, b, pad = 2) {
+    return a.left < b.right + pad && a.right > b.left - pad && a.top < b.bottom + pad && a.bottom > b.top - pad;
+  }
+  function syncMenuOcclusion(activePanel) {
+    const menuRects = getVisibleMenuRects(activePanel);
+    for (const el of [prismaButton, button, toMeButton]) {
+      if (!el.isConnected || !el.classList) continue;
+      if (!menuRects.length) {
+        el.classList.remove('abw-menu-occluded');
+        continue;
+      }
+      const rect = el.getBoundingClientRect?.();
+      const occluded = Boolean(rect && rect.width > 0 && rect.height > 0 && menuRects.some(mr => rectsOverlap(rect, mr)));
+      el.classList.toggle('abw-menu-occluded', occluded);
+    }
+  }
   function sync() {
     if (document.hidden) return;
     if (document.querySelector('wrike-proofing-app, proofing-viewer, #abw-preview-loading-overlay')) {
       button.style.display = 'none';
       prismaButton.remove();
+      toMeButton.remove();
       return;
     }
     button.style.display = '';
@@ -521,13 +597,17 @@
     if (!anchor) {bindCachedPanel(null, null); button.remove(); prismaButton.remove(); toMeButton.remove(); syncTaskTitle(null); lastBooking = ''; clearPending(true); pendingManualCheck = undefined; expandedMoreFor = ''; lastPanelEl = null; lastPanelFingerprint = ''; lastValues = null; return;}
     syncTaskTitle(panel);
     const host = anchor.closest('dialog:modal') || document.body;
+    const baseZ = computeButtonZIndex(anchor, host);
+    prismaButton.style.zIndex = String(baseZ);
+    button.style.zIndex = String(baseZ);
+    toMeButton.style.zIndex = String(Math.max(1, baseZ - 1));
     syncPrismaLink(panel, anchor, host);
     syncAssignToMe(panel, anchor, host);
     const r = anchor.getBoundingClientRect();
-    button.style.zIndex = '2147483645';
     button.style.top = (r.bottom + 8) + 'px';
     button.style.right = Math.max(8, innerWidth-r.right) + 'px';
     if (button.parentElement !== host) host.append(button);
+    syncMenuOcclusion(panel);
     const values = bookingValues();
     if (pendingManualCheck) {
       if (pendingManualCheck.task !== taskKey()) {
@@ -647,6 +727,16 @@
   let cachedAssigneeSection = null;
   let toMeResetTimer = 0;
   let assignToMeRunId = 0;
+  function positionToMeButton(section) {
+    if (!section) return false;
+    const rect = section.getBoundingClientRect?.();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+    toMeButton.style.top = `${Math.max(4, Math.round(rect.top + 5))}px`;
+    toMeButton.style.right = `${Math.max(8, Math.round(innerWidth - rect.right + 6))}px`;
+    toMeButton.style.left = '';
+    toMeButton.style.maxWidth = `${Math.max(44, Math.round(rect.width - 12))}px`;
+    return true;
+  }
   function scheduleToMePosition() {
     if (toMePosRaf || !panel || !cachedAnchor) return;
     toMePosRaf = requestAnimationFrame(() => {
@@ -654,6 +744,7 @@
       if (!panel || !cachedAnchor) return;
       const host = cachedAnchor.closest('dialog:modal') || document.body;
       syncAssignToMe(panel, cachedAnchor, host);
+      syncMenuOcclusion(panel);
     });
   }
   function setToMeFeedback(label, color = '#2f3b52', busy = false, restoreAfterMs = 0) {
@@ -663,11 +754,17 @@
     toMeButton.title = 'To You!';
     if (busy) toMeButton.setAttribute('aria-busy', 'true');
     else toMeButton.removeAttribute('aria-busy');
+    if (cachedAssigneeSection?.isConnected) {
+      positionToMeButton(cachedAssigneeSection);
+    }
     if (restoreAfterMs > 0) {
       toMeResetTimer = setTimeout(() => {
         toMeButton.textContent = 'To Me';
         toMeButton.style.color = '#2f3b52';
         toMeButton.removeAttribute('aria-busy');
+        if (cachedAssigneeSection?.isConnected) {
+          positionToMeButton(cachedAssigneeSection);
+        }
       }, restoreAfterMs);
     }
   }
@@ -682,6 +779,38 @@
     }
     if (/^[A-Z0-9]{1,3}$/.test(cleaned) || /^\d/.test(cleaned)) return '';
     return /\p{L}/u.test(cleaned) ? cleaned : '';
+  }
+  function escapeRegExp(value) {
+    return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  function textContainsPerson(text, userName) {
+    const cleanTarget = String(userName || '').replace(/\s+/g, ' ').trim();
+    if (!cleanTarget) return false;
+    const normalized = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!normalized) return false;
+    return new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegExp(cleanTarget)}(?:$|[^\\p{L}\\p{N}])`, 'iu').test(normalized);
+  }
+  function containerHasPerson(container, userName, excludeEls = []) {
+    if (!container || !userName) return false;
+    const isExcluded = node =>
+      node === toMeButton ||
+      toMeButton.contains?.(node) ||
+      excludeEls.some(ex => ex && (node === ex || ex.contains?.(node)));
+    if (isExcluded(container)) return false;
+    for (const el of queryAllDeep(container, '*')) {
+      if (isExcluded(el)) continue;
+      for (const attr of ['alt', 'aria-label', 'title', 'data-tooltip', 'data-original-title', 'data-user-name']) {
+        const val = el.getAttribute?.(attr);
+        if (val && textContainsPerson(val, userName)) return true;
+      }
+      if (!el.children?.length && textContainsPerson(el.textContent, userName)) {
+        return true;
+      }
+    }
+    if (!queryAllDeep(container, '*').length && textContainsPerson(container.innerText || container.textContent, userName)) {
+      return true;
+    }
+    return false;
   }
   function findAssigneeSection(activePanel) {
     if (!activePanel) return null;
@@ -819,32 +948,47 @@
       return;
     }
     if (toMeButton.parentElement !== host) host.append(toMeButton);
-    const btnWidth = toMeButton.getBoundingClientRect?.().width || 48;
-    toMeButton.style.top = `${Math.max(4, Math.round(rect.top + 5))}px`;
-    toMeButton.style.left = `${Math.max(4, Math.round(rect.right - btnWidth - 6))}px`;
+    positionToMeButton(section);
   }
   function findCustomFieldRow(activePanel, targetLabel) {
     const normalizedTarget = targetLabel.trim().toLowerCase();
-    const allNodes = queryAllDeep(activePanel, '*');
-    const labelEl = allNodes.find(el => {
+    const matchesTarget = el => {
       const rect = el.getBoundingClientRect?.();
       if (!rect || rect.width <= 0 || rect.height <= 0 || rect.height > 48) return false;
       const text = String(el.textContent || '').replace(/[\s*:]+$/, '').trim().toLowerCase();
       return text === normalizedTarget;
-    });
+    };
+    const allNodes = queryAllDeep(activePanel, '*');
+    const matchingLabels = allNodes.filter(matchesTarget);
+    const labelEl =
+      matchingLabels.find(el => !queryAllDeep(el, '*').some(matchesTarget)) || matchingLabels[0];
     if (!labelEl) return null;
     const labelRect = labelEl.getBoundingClientRect();
     let bestRow = null;
     for (let cur = parentAcrossShadow(labelEl), depth = 0; cur && cur !== activePanel && depth < 8; cur = parentAcrossShadow(cur), depth++) {
       const rect = cur.getBoundingClientRect?.();
-      if (!rect || rect.height <= 0 || rect.height > 140) break;
-      if (rect.width >= labelRect.width + 48) {
+      if (!rect || rect.height <= 0 || rect.height > 150) break;
+      const curText = String(cur.textContent || '');
+      if (/\bstatus\b/i.test(curText) && /\bdate\b/i.test(curText)) break;
+      const isInteractiveValueNode = n => {
+        if (n === labelEl || n.contains?.(labelEl) || labelEl.contains?.(n)) return false;
+        const nr = n.getBoundingClientRect?.();
+        if (!nr || nr.width <= 0 || nr.height <= 0) return false;
+        const besideLabel = nr.left >= labelRect.right - 8;
+        const belowLabel = nr.top >= labelRect.bottom - 2 && nr.width >= 36;
+        if (!besideLabel && !belowLabel) return false;
+        if (nr.width <= 22 && nr.height <= 22 && !n.matches?.('input, [contenteditable="true"], [role="combobox"]')) {
+          return false;
+        }
+        return (
+          nr.width >= 28 ||
+          Boolean(n.matches?.('button, [role="button"], input, [contenteditable="true"], [role="combobox"], [tabindex], [class*="value" i], [class*="empty" i], [class*="control" i]')) ||
+          String(n.textContent || '').trim().length > 0
+        );
+      };
+      if (rect.width >= labelRect.width + 48 || rect.height >= labelRect.height + 18) {
         bestRow = cur;
-        if (queryAllDeep(cur, '*').some(n => {
-          if (n === labelEl || n.contains?.(labelEl) || labelEl.contains?.(n)) return false;
-          const nr = n.getBoundingClientRect?.();
-          return nr && nr.width > 12 && nr.height > 10 && nr.left >= labelRect.right - 8;
-        })) {
+        if (queryAllDeep(cur, '*').some(isInteractiveValueNode)) {
           break;
         }
       }
@@ -895,10 +1039,11 @@
     while (cur?.shadowRoot?.activeElement) cur = cur.shadowRoot.activeElement;
     return cur;
   }
+  const pickerOverlaySelector = '.cdk-overlay-pane, .cdk-overlay-container, [role="listbox"], [role="menu"], [role="dialog"], [class*="dropdown" i], [class*="popup" i], [class*="popover" i], [class*="picker" i], [class*="suggest" i], [class*="overlay" i], [class*="select" i], wrike-popover, wrike-popup, wrike-dropdown, wrike-select';
   function findActiveUserPickerInput(fieldRow) {
     const active = deepActiveElement();
     const isUsableInput = el => {
-      if (!el) return false;
+      if (!el || el === toMeButton || el === button || el === prismaButton) return false;
       const rect = el.getBoundingClientRect?.();
       if (!rect || rect.width <= 0 || rect.height <= 0) return false;
       if (el.matches?.('textarea[aria-label*="title" i]')) return false;
@@ -907,44 +1052,189 @@
         el.tagName === 'TEXTAREA' ||
         el.isContentEditable ||
         el.getAttribute?.('role') === 'combobox' ||
-        el.getAttribute?.('role') === 'textbox'
+        el.getAttribute?.('role') === 'textbox' ||
+        el.getAttribute?.('role') === 'searchbox'
       );
     };
-    if (isUsableInput(active)) return active;
-    for (const el of queryAllDeep(fieldRow, 'input, textarea, [contenteditable="true"], [role="combobox"]')) {
-      if (isUsableInput(el)) return el;
-    }
-    for (const overlay of queryAllDeep(document.body, '.cdk-overlay-pane, [role="listbox"], [role="menu"], [role="dialog"], [class*="dropdown" i], [class*="popup" i], [class*="popover" i], [class*="picker" i], [class*="overlay" i], wrike-popover, wrike-popup, wrike-dropdown')) {
-      for (const el of queryAllDeep(overlay, 'input, textarea, [contenteditable="true"], [role="combobox"]')) {
+    const isTopSearchInput = el =>
+      Boolean(el.closest?.('header, [class*="global-search" i], [data-application*="global-search" i]'));
+    if (isUsableInput(active) && !isTopSearchInput(active)) return active;
+    for (const overlay of queryAllDeep(document.documentElement || document.body, pickerOverlaySelector)) {
+      for (const el of queryAllDeep(overlay, 'input, textarea, [contenteditable="true"], [role="combobox"], [role="textbox"], [role="searchbox"]')) {
         if (isUsableInput(el)) return el;
       }
+    }
+    for (const el of queryAllDeep(fieldRow, 'input, textarea, [contenteditable="true"], [role="combobox"], [role="textbox"], [role="searchbox"]')) {
+      if (isUsableInput(el)) return el;
     }
     return null;
   }
   function findMatchingUserOption(userName, fieldRow) {
     const target = userName.trim().toLowerCase();
+    const overlays = queryAllDeep(document.documentElement || document.body, pickerOverlaySelector);
     const searchRoots = [
-      ...queryAllDeep(
-        document.body,
-        '.cdk-overlay-pane, .cdk-overlay-container, [role="listbox"], [role="menu"], [class*="dropdown" i], [class*="popup" i], [class*="popover" i], [class*="picker" i], [class*="suggest" i], wrike-popover, wrike-popup, wrike-dropdown'
-      ),
-      fieldRow,
-    ].filter(Boolean);
+      ...overlays.map(root => ({ root, inOverlay: true })),
+      ...(fieldRow ? [{ root: fieldRow, inOverlay: false }] : []),
+    ];
     const candidates = [];
-    for (const root of searchRoots) {
-      for (const el of queryAllDeep(root, '[role="option"], [role="menuitem"], [role="listitem"], [role="checkbox"], li, button, [role="button"], [class*="option" i], [class*="item" i], [class*="user" i]')) {
-        if (el === toMeButton || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') continue;
+    const seen = new Set();
+    for (const { root, inOverlay } of searchRoots) {
+      for (const el of queryAllDeep(root, '[role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="listitem"], [role="checkbox"], li, button, [role="button"], [class*="option" i], [class*="item" i], [class*="user" i], [class*="contact" i]')) {
+        if (seen.has(el) || el === toMeButton || el === button || el === prismaButton) continue;
+        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') continue;
+        seen.add(el);
         const rect = el.getBoundingClientRect?.();
         if (!rect || rect.width <= 0 || rect.height <= 0 || rect.height > 96) continue;
         const text = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
         const lower = text.toLowerCase();
         if (!lower || !lower.includes(target)) continue;
-        const score = lower === target ? 0 : lower.startsWith(target) ? 1 : 2;
+        const score = (inOverlay ? 0 : 10) + (lower === target ? 0 : lower.startsWith(target) ? 1 : 2);
         candidates.push({ el, score, len: lower.length });
       }
     }
     candidates.sort((a, b) => a.score - b.score || a.len - b.len);
     return candidates[0]?.el || null;
+  }
+  function isOptionAlreadySelected(option) {
+    if (!option) return false;
+    const isMarked = node => {
+      if (!node) return false;
+      if (node.getAttribute?.('aria-selected') === 'true' || node.getAttribute?.('aria-checked') === 'true') {
+        return true;
+      }
+      const cls = String(node.className || '');
+      return /(?:^|\s|-|_)(?:selected|checked)(?:\s|$|-|_)/i.test(cls);
+    };
+    for (let cur = option, depth = 0; cur && depth < 4; cur = parentAcrossShadow(cur), depth++) {
+      if (isMarked(cur)) return true;
+      if (cur.matches?.('[role="option"], [role="menuitem"], [role="menuitemcheckbox"], li')) break;
+    }
+    for (const child of queryAllDeep(option, 'input[type="checkbox"], [aria-checked="true"], [aria-selected="true"]')) {
+      if (child.checked || child.getAttribute?.('aria-checked') === 'true' || child.getAttribute?.('aria-selected') === 'true') {
+        return true;
+      }
+    }
+    return false;
+  }
+  function dispatchOpenGesture(el) {
+    if (!el) return;
+    el.scrollIntoView?.({ block: 'nearest' });
+    el.focus?.();
+    for (const evtName of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+      try {
+        el.dispatchEvent(new MouseEvent(evtName, { bubbles: true, cancelable: true, composed: true }));
+      } catch {}
+    }
+    try { el.click?.(); } catch {}
+  }
+  function collectTriggerCandidates(nodes, excludeNodes = []) {
+    const isExcluded = el =>
+      !el ||
+      el === toMeButton ||
+      toMeButton.contains?.(el) ||
+      excludeNodes.some(ex => ex && (el === ex || ex.contains?.(el) || el.contains?.(ex) && el.contains?.(toMeButton)));
+    const isRemoveControl = el => {
+      const hint = [
+        el.getAttribute?.('aria-label') || '',
+        el.getAttribute?.('title') || '',
+        el.textContent || '',
+      ].join(' ').trim();
+      return /\b(?:remove|delete|clear|unassign)\b|^[×✕x]$/i.test(hint);
+    };
+    const scored = [];
+    const seen = new Set();
+    for (const n of nodes) {
+      if (!n || seen.has(n) || isExcluded(n) || isRemoveControl(n)) continue;
+      seen.add(n);
+      const rect = n.getBoundingClientRect?.();
+      if (!rect || rect.width < 8 || rect.height < 8) continue;
+      let tier = 5;
+      if (n.matches?.('input:not([type="hidden"]), [contenteditable="true"], [role="combobox"]')) tier = 0;
+      else if (n.matches?.('button, [role="button"]')) tier = 1;
+      else if (n.matches?.('[class*="empty" i], [class*="placeholder" i], [class*="add" i], [class*="trigger" i]')) tier = 2;
+      else if (n.matches?.('[class*="value" i], [class*="control" i], [tabindex]:not([tabindex="-1"])')) tier = 3;
+      else if (/^(?:empty|unassigned|\+?\s*add\b)/i.test(String(n.textContent || '').trim())) tier = 2;
+      scored.push({ el: n, tier, area: rect.width * rect.height });
+    }
+    scored.sort((a, b) => a.tier - b.tier || a.area - b.area);
+    return scored.map(item => item.el);
+  }
+  function hasVisiblePickerOverlay(baselineSet) {
+    for (const el of queryAllDeep(document.documentElement || document.body, pickerOverlaySelector)) {
+      if (baselineSet?.has(el)) continue;
+      const rect = el.getBoundingClientRect?.();
+      if (rect && rect.width > 20 && rect.height > 20) return el;
+    }
+    return null;
+  }
+  async function closeActivePicker(anchorLabel, scope) {
+    const confirmBtn = queryAllDeep(document.documentElement || document.body, '.cdk-overlay-pane button, [role="dialog"] button').find(btn =>
+      btn !== toMeButton && btn !== button && btn !== prismaButton && /^(?:done|apply|save|ok)$/i.test(String(btn.textContent || '').trim())
+    );
+    if (confirmBtn) {
+      confirmBtn.click?.();
+      await new Promise(resolve => setTimeout(resolve, 120));
+      return;
+    }
+    const active = deepActiveElement();
+    try {
+      active?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, 70));
+    if (anchorLabel && (findActiveUserPickerInput(scope) || hasVisiblePickerOverlay())) {
+      try { anchorLabel.click?.(); } catch {}
+      await new Promise(resolve => setTimeout(resolve, 80));
+    }
+  }
+  async function assignUserInScope(scope, triggerCandidates, anchorLabel, userName, runId) {
+    const baselineOverlays = new Set(queryAllDeep(document.documentElement || document.body, pickerOverlaySelector).filter(el => el.getBoundingClientRect?.().width > 20));
+    let opened = null;
+    for (let i = 0; i < Math.min(3, triggerCandidates.length); i++) {
+      dispatchOpenGesture(triggerCandidates[i]);
+      opened = await waitForCondition(() => {
+        const input = findActiveUserPickerInput(scope);
+        const option = findMatchingUserOption(userName, scope);
+        const overlay = hasVisiblePickerOverlay(baselineOverlays);
+        return input || option || overlay ? { input, option, overlay } : null;
+      }, i === 0 ? 750 : 900, 60);
+      if (runId !== assignToMeRunId) return 'aborted';
+      if (opened) break;
+    }
+    if (!opened) return 'open_failed';
+    let { input, option } = opened;
+    if (!input && !option) {
+      const settled = await waitForCondition(() => {
+        const nextInput = findActiveUserPickerInput(scope);
+        const nextOption = findMatchingUserOption(userName, scope);
+        return nextInput || nextOption ? { input: nextInput, option: nextOption } : null;
+      }, 900, 60);
+      if (runId !== assignToMeRunId) return 'aborted';
+      if (settled) {
+        input = settled.input;
+        option = settled.option;
+      }
+    }
+    if (!option && input) {
+      setFieldInputValue(input, userName);
+      option = await waitForCondition(() => findMatchingUserOption(userName, scope), 1800, 80);
+      if (runId !== assignToMeRunId) return 'aborted';
+    }
+    if (!option) {
+      await closeActivePicker(anchorLabel, scope);
+      return input ? 'not_found' : 'open_failed';
+    }
+    if (!isOptionAlreadySelected(option)) {
+      option.scrollIntoView?.({ block: 'nearest' });
+      for (const evtName of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+        try { option.dispatchEvent(new MouseEvent(evtName, { bubbles: true, cancelable: true, composed: true })); } catch {}
+      }
+      option.click?.();
+      await new Promise(resolve => setTimeout(resolve, 180));
+      if (runId !== assignToMeRunId) return 'aborted';
+    }
+    await closeActivePicker(anchorLabel, scope);
+    if (runId !== assignToMeRunId) return 'aborted';
+    return 'assigned';
   }
   function waitForCondition(checkFn, timeoutMs = 1500, intervalMs = 60) {
     return new Promise(resolve => {
@@ -966,66 +1256,85 @@
   async function handleAssignToMeClick() {
     if (!panel) return;
     const runId = ++assignToMeRunId;
-    const userName = resolveCurrentUserName(panel, cachedAssigneeSection || findAssigneeSection(panel));
+    const assigneeSection = cachedAssigneeSection || findAssigneeSection(panel);
+    const userName = resolveCurrentUserName(panel, assigneeSection);
     if (!userName) {
       setToMeFeedback('No user', '#854b16', false, 2000);
       return;
     }
     setToMeFeedback('To Me…', '#2f3b52', true);
+    let anyChanged = false;
+    let assigneeAlreadyHasUser = false;
+    let assigneeTried = false;
+    let assigneeOutcome = 'skipped';
+    if (assigneeSection) {
+      assigneeAlreadyHasUser = containerHasPerson(assigneeSection, userName, [toMeButton]);
+      if (!assigneeAlreadyHasUser) {
+        assigneeTried = true;
+        const assigneeLabel = queryAllDeep(assigneeSection, '*').find(el =>
+          /^assignees?$/i.test(String(el.textContent || '').trim())
+        );
+        const assigneeChildren = queryAllDeep(assigneeSection, '*').filter(node =>
+          node !== toMeButton &&
+          !toMeButton.contains?.(node) &&
+          node !== assigneeLabel &&
+          !assigneeLabel?.contains?.(node)
+        );
+        const triggers = collectTriggerCandidates([...assigneeChildren, assigneeSection], [assigneeLabel]);
+        assigneeOutcome = await assignUserInScope(assigneeSection, triggers, assigneeLabel || panel, userName, runId);
+        if (runId !== assignToMeRunId) return;
+        if (assigneeOutcome === 'assigned') anyChanged = true;
+      }
+    }
     let field = findCustomFieldRow(panel, 'Assigned within the team');
     if (!field && expandCollapsedMoreFields(panel)) {
       field = await waitForCondition(() => findCustomFieldRow(panel, 'Assigned within the team'), 1200, 70);
       if (runId !== assignToMeRunId) return;
     }
-    if (!field) {
+    let teamOutcome = 'skipped';
+    let teamAlreadyHasUser = false;
+    if (field) {
+      const { row, labelEl, labelRect } = field;
+      const valueNodes = queryAllDeep(row, '*').filter(node => {
+        if (node === labelEl || node.contains?.(labelEl) || labelEl.contains?.(node)) return false;
+        const rect = node.getBoundingClientRect?.();
+        if (!rect || rect.width <= 8 || rect.height <= 8) return false;
+        return rect.left >= labelRect.right - 8 || rect.top >= labelRect.bottom - 2;
+      });
+      teamAlreadyHasUser = valueNodes.some(n => containerHasPerson(n, userName));
+      if (!teamAlreadyHasUser) {
+        const triggers = collectTriggerCandidates([...valueNodes, row], [labelEl]);
+        teamOutcome = await assignUserInScope(row, triggers, labelEl, userName, runId);
+        if (runId !== assignToMeRunId) return;
+        if (teamOutcome === 'assigned') anyChanged = true;
+      }
+    } else if (!assigneeSection) {
       setToMeFeedback('No field', '#854b16', false, 2000);
       return;
     }
-    const { row, labelEl, labelRect } = field;
-    const rightNodes = queryAllDeep(row, '*').filter(node => {
-      if (node === labelEl || node.contains?.(labelEl) || labelEl.contains?.(node)) return false;
-      const rect = node.getBoundingClientRect?.();
-      return rect && rect.width > 8 && rect.height > 8 && rect.left >= labelRect.right - 8;
-    });
-    const currentValueText = rightNodes.map(n => String(n.innerText || n.textContent || '')).join(' ').replace(/\s+/g, ' ').trim();
-    if (new RegExp(`\\b${userName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(currentValueText)) {
-      setToMeFeedback('✓ Assigned', '#176640', false, 1600);
-      return;
-    }
-    const trigger = rightNodes.find(n =>
-      n.matches?.('button, [role="button"], input, [tabindex], [contenteditable="true"], [class*="value" i], [class*="empty" i], [class*="control" i]')
-    ) || rightNodes[0] || row;
-    trigger.scrollIntoView?.({ block: 'nearest' });
-    trigger.click?.();
-    const input = await waitForCondition(() => findActiveUserPickerInput(row), 1400, 60);
-    if (runId !== assignToMeRunId) return;
-    if (!input) {
+    scheduleToMePosition();
+    if (teamOutcome === 'open_failed' || (!anyChanged && assigneeOutcome === 'open_failed')) {
       setToMeFeedback('Open failed', '#854b16', false, 2000);
       return;
     }
-    setFieldInputValue(input, userName);
-    const option = await waitForCondition(() => findMatchingUserOption(userName, row), 1800, 80);
-    if (runId !== assignToMeRunId) return;
-    if (!option) {
+    if (teamOutcome === 'not_found' || (!anyChanged && assigneeOutcome === 'not_found')) {
       setToMeFeedback('Not found', '#854b16', false, 2000);
       return;
     }
-    option.scrollIntoView?.({ block: 'nearest' });
-    for (const evtName of ['mousedown', 'mouseup']) {
-      try { option.dispatchEvent(new MouseEvent(evtName, { bubbles: true, cancelable: true })); } catch {}
+    if (anyChanged || (assigneeTried && assigneeOutcome === 'assigned')) {
+      setToMeFeedback('✓ To Me', '#176640', false, 1800);
+      return;
     }
-    option.click?.();
-    await new Promise(resolve => setTimeout(resolve, 180));
-    if (runId !== assignToMeRunId) return;
-    const confirmBtn = queryAllDeep(document.body, '.cdk-overlay-pane button, [role="dialog"] button').find(btn =>
-      btn !== toMeButton && /^(?:done|apply|save|ok)$/i.test(String(btn.textContent || '').trim())
-    );
-    if (confirmBtn) {
-      confirmBtn.click?.();
-    } else if (document.activeElement && findActiveUserPickerInput(row)) {
-      labelEl.click?.();
+    if (assigneeAlreadyHasUser && (teamAlreadyHasUser || !field)) {
+      setToMeFeedback('✓ Assigned', '#176640', false, 1600);
+      return;
     }
     setToMeFeedback('✓ To Me', '#176640', false, 1800);
+  }
+  function isMenuOverlayElement(node) {
+    if (!(node instanceof Element)) return false;
+    if (node === button || node === prismaButton || node === toMeButton || node === copyToast) return false;
+    return Boolean(node.matches?.(menuOverlaySelector) || node.querySelector?.(menuOverlaySelector));
   }
   function isOverlayOrDialogNode(node) {
     if (!(node instanceof Element)) return false;
@@ -1034,12 +1343,42 @@
       node.tagName === 'DIALOG' ||
       node.tagName === 'WRIKE-PROOFING-APP' ||
       node.tagName === 'PROOFING-VIEWER' ||
-      node.getAttribute('role') === 'dialog'
+      node.getAttribute('role') === 'dialog' ||
+      isMenuOverlayElement(node)
     );
+  }
+  let menuOcclusionRaf = 0;
+  function scheduleMenuOcclusionSync() {
+    if (menuOcclusionRaf || document.hidden) return;
+    menuOcclusionRaf = requestAnimationFrame(() => {
+      menuOcclusionRaf = 0;
+      if (panel) syncMenuOcclusion(panel);
+    });
   }
   let anchorVisibilityFrame = 0;
   function handleDocumentMutations(mutations) {
-    if (document.hidden || scheduleTimer || rafId) return;
+    if (document.hidden) return;
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (isMenuOverlayElement(node)) {
+          scheduleMenuOcclusionSync();
+        }
+        if (isOverlayOrDialogNode(node)) {
+          schedule();
+          return;
+        }
+      }
+      for (const node of mutation.removedNodes) {
+        if (isMenuOverlayElement(node)) {
+          scheduleMenuOcclusionSync();
+        }
+        if (isOverlayOrDialogNode(node)) {
+          schedule();
+          return;
+        }
+      }
+    }
+    if (scheduleTimer || rafId) return;
     if (
       !cachedAnchor?.isConnected ||
       !cachedPanel?.isConnected ||
@@ -1047,20 +1386,6 @@
     ) {
       schedule();
       return;
-    }
-    for (const mutation of mutations) {
-      for (const node of mutation.addedNodes) {
-        if (isOverlayOrDialogNode(node)) {
-          schedule();
-          return;
-        }
-      }
-      for (const node of mutation.removedNodes) {
-        if (isOverlayOrDialogNode(node)) {
-          schedule();
-          return;
-        }
-      }
     }
     // Wrike can mutate several subtrees before one paint. Read anchor geometry once per frame.
     if (!anchorVisibilityFrame) {
@@ -1078,6 +1403,10 @@
     addEventListener('resize', schedule, { passive: true });
     addEventListener('hashchange', schedule);
     addEventListener('popstate', schedule);
+    document.addEventListener('click', () => setTimeout(scheduleMenuOcclusionSync, 30), true);
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') setTimeout(scheduleMenuOcclusionSync, 30);
+    }, true);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(); });
     schedule();
     setInterval(() => { if (!document.hidden && panel) schedule(); }, 15000);
