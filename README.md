@@ -5,7 +5,7 @@ ABW (A Better Wrike client) is a lightweight Windows desktop client built design
 ## Why ABW
 
 - Lightweight Tauri 2 desktop host (~3 MB NSIS installer, ~7.7 MB executable, ~10–12 MB private host process) using Windows' built-in WebView2 runtime rather than bundling a separate Electron/Chromium distribution.
-- Lazy background tab creation on session restore plus automatic WebView2 `TrySuspend` for inactive tabs to keep multi-tab memory low.
+- Lazy background tab creation on session restore plus automatic WebView2 `TrySuspend` for inactive tabs to keep multi-tab memory low. New profiles skip the launch animation and suspend inactive tabs after 15 minutes. Both options can be changed in Settings.
 - Native Rust workbook parsing and streaming PDF preview with byte-bounded caching, so attachments open quickly without stalling the Wrike workspace.
 
 ## Product Direction

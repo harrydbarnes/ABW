@@ -244,7 +244,7 @@ impl Default for Settings {
             spell_check: true,
             show_spell_check_in_topbar: false,
             launch_wrike_on_start: true,
-            show_launch_splash: true,
+            show_launch_splash: false,
             download_notifications: true,
             wrike_notifications: true,
             open_abw_at_system_startup: false,
@@ -258,7 +258,7 @@ impl Default for Settings {
             auto_match_wrike_theme: true,
             enable_finance_tab: false,
             has_seen_welcome: false,
-            suspend_inactive_tabs_minutes: 30,
+            suspend_inactive_tabs_minutes: 15,
             suspend_selected_tab_on_local_screens: false,
             custom_context_menu: true,
             use_native_wrike_image_viewer: true,
@@ -5089,13 +5089,13 @@ fn apply_spell_check_script(enabled: bool, auto_download: bool) -> &'static str 
         .get_or_init(|| {
             let enabled_literal = if enabled { "true" } else { "false" };
             let auto_download_literal = if auto_download { "true" } else { "false" };
-            include_str!("wrike-injected.js")
+            include_str!(concat!(env!("OUT_DIR"), "/wrike-injected.js"))
                 .replace(
                     "__ABW_TASK_PO__",
                     if auto_download {
                         ""
                     } else {
-                        include_str!("task-po.js")
+                        include_str!(concat!(env!("OUT_DIR"), "/task-po.js"))
                     },
                 )
                 .replace("__ABW_SPELL_CHECK_ENABLED__", enabled_literal)

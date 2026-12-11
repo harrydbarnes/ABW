@@ -1142,6 +1142,7 @@ test('tinted modal backdrop scrims are neutralized without shifting the user sid
   });
   const appendedStyles = [];
   let cornerScheduled = 0;
+  let fullWalks = 0;
 
   const doc = {
     hidden: false,
@@ -1151,7 +1152,13 @@ test('tinted modal backdrop scrims are neutralized without shifting the user sid
     getElementById: (id) => appendedStyles.find((s) => s.id === id) || null,
     createElement: () => ({ id: '', textContent: '' }),
     elementsFromPoint: () => [blueScrimEl, sidebarEl],
-    querySelectorAll: (sel) => (sel === 'dialog' ? [dialogEl] : sel.includes('*') ? [] : [blueScrimEl]),
+    querySelectorAll: (sel) => {
+      if (sel === '*') {
+        fullWalks++;
+        return [{ shadowRoot: { querySelectorAll: key => key === 'dialog' ? [dialogEl] : [] } }];
+      }
+      return [];
+    },
   };
   const win = {
     innerWidth: 1200,
@@ -1170,6 +1177,7 @@ test('tinted modal backdrop scrims are neutralized without shifting the user sid
   )(win, doc, Object, false, () => true, true, () => { cornerScheduled += 1; }, sidebarEl, 0);
 
   neutralize();
+  assert.equal(fullWalks, 1);
   assert.equal(blueScrimEl.dataset.abwNeutralBackdrop, '1');
   assert.equal(blueScrimEl.style.getPropertyValue('--abw-backdrop-alpha'), '0.45');
   assert.equal(blueScrimEl.style.getPropertyValue('--abw-sidebar-right'), '220px');
@@ -1545,3 +1553,51 @@ test('three-dots menu and explicit Download skip ABW preview and clear preview i
 });
 
 
+
+test('Wrike preconnects as soon as the head appears and skips download popups', () => {
+  const snippet = source.slice(source.indexOf('  const preconnectWrike'), source.indexOf('  const abwIsBlockedTrackerUrl'));
+  const run = new Function('window', 'document', 'MutationObserver', 'abwAutoDownload',
+    'const abwIsTopFrame = true, abwIsWrikeHost = () => true;' + snippet);
+  const links = [];
+  const doc = { createElement: () => ({ dataset: {} }) };
+  let callback;
+  let disconnected = false;
+  class Observer {
+    constructor(fn) { callback = fn; }
+    observe() {}
+    disconnect() { disconnected = true; }
+  }
+  const win = { location: { hostname: 'app-eu.wrike.com' } };
+  run(win, doc, Observer, true);
+  assert.equal(callback, undefined);
+  run(win, doc, Observer, false);
+  doc.head = { querySelector: () => links[0], appendChild: el => links.push(el.href) };
+  callback();
+  assert.ok(disconnected);
+  run(win, doc, Observer, false);
+  assert.deepEqual(links, ['https://sst.wrike.com', 'https://cdn.wrike.com', 'https://storage.app-eu.wrike.com']);
+});
+
+test('busy Wrike updates share a trailing overlay pass and hidden tabs skip it', () => {
+  const snippet = source.slice(source.indexOf('  let overlayTimer ='), source.indexOf('  const findEditable ='));
+  let now = 0;
+  let scans = 0;
+  const timers = [];
+  const doc = { hidden: false, getElementById: () => ({}) };
+  const schedule = new Function('document', 'window', 'performance', 'abwScheduleBackdropNeutralize', `
+    const abwIsTopFrame = true, abwIsWrikeHost = () => true, abwAutoDownload = false;
+    const abwPendingSpellNodes = new Set(), abwScheduleProofingSwitchSync = () => {};
+    ${snippet}
+    return scheduleApply;
+  `)(doc, { setTimeout: (fn, delay) => timers.push({ fn, delay }) }, { now: () => now }, () => scans++);
+  schedule([]);
+  for (now = 1; now < 120; now++) schedule([]);
+  assert.equal(scans, 1);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].delay, 119);
+  timers.shift().fn();
+  assert.equal(scans, 2);
+  doc.hidden = true;
+  schedule([]);
+  assert.equal(timers.length, 0);
+});

@@ -431,3 +431,21 @@ test("extractWrikeRegionalHost and applyWrikeRegionalHost remember and apply reg
     "https://www.wrike.com/workspace.htm",
   );
 });
+
+test("late preview failures cannot evict a replacement after clearing the cache", async () => {
+  for (const method of ["loadPdfHead", "loadSpreadsheetPreview"]) {
+    const old = Promise.withResolvers();
+    let calls = 0;
+    const result = { initialChunk: new Uint8Array(4), sheets: [] };
+    const read = () => ++calls === 1 ? old.promise : Promise.resolve(result);
+    const cache = createPreviewCache({ readPdfHead: read, readSpreadsheet: read });
+    const record = { id: "same", sizeBytes: 4 };
+    const pending = cache[method](record);
+    cache.clear();
+    await cache[method](record);
+    old.reject(new Error("obsolete"));
+    await assert.rejects(pending, /obsolete/);
+    assert.equal(await cache[method](record), result);
+    assert.equal(calls, 2);
+  }
+});

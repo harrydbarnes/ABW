@@ -17,6 +17,35 @@
     }
   })();
   let abwSpellApplyTimer = 0;
+  const preconnectWrike = () => {
+    if (abwIsTopFrame && abwIsWrikeHost() && document.head && !document.head.querySelector('link[data-abw-preconnect="1"]')) {
+      const origins = ["https://sst.wrike.com", "https://cdn.wrike.com"];
+      const host = String(window.location?.hostname || "").toLowerCase();
+      if (/^app-[a-z0-9-]+\.wrike\.com$/i.test(host)) {
+        origins.push(`https://storage.${host}`);
+      }
+      for (const origin of origins) {
+        const link = document.createElement("link");
+        link.rel = "preconnect";
+        link.href = origin;
+        link.crossOrigin = "anonymous";
+        link.dataset.abwPreconnect = "1";
+        document.head.appendChild(link);
+      }
+    }
+  };
+  // WebView2 injects before the parser has necessarily created <head>.
+  if (abwIsTopFrame && abwIsWrikeHost() && !abwAutoDownload) {
+    if (document.head) preconnectWrike();
+    else {
+      const headObserver = new MutationObserver(() => {
+        if (!document.head) return;
+        headObserver.disconnect();
+        preconnectWrike();
+      });
+      headObserver.observe(document, { childList: true, subtree: true });
+    }
+  }
   const abwIsBlockedTrackerUrl = (raw) => {
     if (!raw) return false;
     try {
@@ -1057,24 +1086,21 @@
       }
     };
 
-    const collectDeep = (selector) => {
-      const found = [];
-      const queue = [document];
-      const seenRoots = new Set();
-      while (queue.length) {
-        const root = queue.shift();
-        if (!root || seenRoots.has(root)) continue;
-        seenRoots.add(root);
-        root.querySelectorAll?.(selector)?.forEach((el) => found.push(el));
-        root.querySelectorAll?.("*")?.forEach((el) => {
-          if (el.shadowRoot) queue.push(el.shadowRoot);
-        });
-      }
-      return found;
-    };
+    // Discover open shadow roots once for both passes. Keep roots local to this frame.
+    const roots = [document];
+    const overlayCandidates = new Set();
+    const dialogs = [];
+    for (const root of roots) {
+      root.querySelectorAll("dialog").forEach((el) => dialogs.push(el));
+      root.querySelectorAll('.cdk-overlay-backdrop, [class*="backdrop" i], [class*="dimmer" i], [class*="scrim" i], [class*="overlay" i]')
+        .forEach((el) => overlayCandidates.add(el));
+      root.querySelectorAll("*").forEach((el) => {
+        if (el.shadowRoot) roots.push(el.shadowRoot);
+      });
+    }
 
     let applied = false;
-    for (const dialogEl of collectDeep("dialog")) {
+    for (const dialogEl of dialogs) {
       const rect = dialogEl.getBoundingClientRect?.();
       if (!rect || rect.width <= 0 || rect.height <= 0) continue;
       if (dialogEl.dataset?.abwNeutralBackdrop === "1") {
@@ -1089,7 +1115,6 @@
       }
     }
 
-    const overlayCandidates = new Set();
     for (const [px, py] of [[12, 12], [Math.max(12, vw - 12), 12], [12, Math.max(12, vh - 12)]]) {
       const stack = document.elementsFromPoint?.(px, py) || [];
       for (const el of stack) {
@@ -1101,10 +1126,6 @@
         }
       }
     }
-    for (const el of collectDeep('.cdk-overlay-backdrop, [class*="backdrop" i], [class*="dimmer" i], [class*="scrim" i], [class*="overlay" i]')) {
-      overlayCandidates.add(el);
-    }
-
     for (const el of overlayCandidates) {
       if (
         el === document.body ||
@@ -1171,10 +1192,23 @@
     abwPendingSpellNodes.clear();
     apply();
   };
+  // Leading and trailing updates keep long Wrike table renders from forcing
+  // layout on every paint. Resize and foreground events still run immediately.
+  let overlayTimer = 0;
+  let nextOverlayCheck = 0;
+  const syncMutationOverlays = () => {
+    overlayTimer = 0;
+    nextOverlayCheck = performance.now() + 120;
+    abwScheduleBackdropNeutralize();
+    abwScheduleProofingSwitchSync();
+  };
   const scheduleApply = (mutations) => {
     if (abwIsTopFrame && abwIsWrikeHost() && !abwAutoDownload && !document.hidden) {
-      abwScheduleBackdropNeutralize();
-      abwScheduleProofingSwitchSync();
+      if (!overlayTimer) {
+        const delay = nextOverlayCheck - performance.now();
+        if (delay > 0) overlayTimer = window.setTimeout(syncMutationOverlays, delay);
+        else syncMutationOverlays();
+      }
       if (!document.getElementById("abw-wrike-corner")) {
         abwScheduleCornerSync();
       }
@@ -2331,21 +2365,6 @@
     }
   };
   const start = () => {
-    if (abwIsTopFrame && abwIsWrikeHost() && document.head && !document.head.querySelector('link[data-abw-preconnect="1"]')) {
-      const origins = ["https://sst.wrike.com", "https://cdn.wrike.com"];
-      const host = String(window.location?.hostname || "").toLowerCase();
-      if (/^app-[a-z0-9-]+\.wrike\.com$/i.test(host)) {
-        origins.push(`https://storage.${host}`);
-      }
-      for (const origin of origins) {
-        const link = document.createElement("link");
-        link.rel = "preconnect";
-        link.href = origin;
-        link.crossOrigin = "anonymous";
-        link.dataset.abwPreconnect = "1";
-        document.head.appendChild(link);
-      }
-    }
     apply();
     let observer = null;
     if (document.body) {
@@ -2370,6 +2389,7 @@
     let inboxPollTimer = 0;
     let themePollTimer = 0;
     window.__abwSpellCleanup = () => {
+      window.clearTimeout(overlayTimer);
       window.clearTimeout(abwSpellApplyTimer);
       abwSpellApplyTimer = 0;
       abwPendingSpellNodes.clear();

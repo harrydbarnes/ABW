@@ -1094,6 +1094,14 @@ export function App() {
           : current,
       );
     }
+    // Measure inactivity from leaving a visible pane, even after a long read.
+    const activity = tabLastActiveAtRef.current;
+    return () => {
+      const leftAt = Date.now();
+      for (const id of visibleIds) {
+        if (activity.has(id)) activity.set(id, leftAt);
+      }
+    };
   }, [activeWrikeTabId, screen, wrikeSplit, settings.suspendSelectedTabOnLocalScreens]);
 
   useEffect(() => {
