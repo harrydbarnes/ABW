@@ -17,12 +17,14 @@ export default memo(function PreviewPanel({
   onDeleteDownload,
   onClosePreview,
   onPreviewBesideTask,
+  onCompare,
 }: {
   record: DownloadRecord | null;
   onOpenSourceTask?: (record: DownloadRecord) => void;
   onRevealDownload?: (id: string) => void;
   onDeleteDownload?: (record: DownloadRecord) => void;
   onClosePreview?: () => void;
+  onCompare?: () => void;
   onPreviewBesideTask?: (record: DownloadRecord) => void;
 }) {
   function handleOpenTask(target: DownloadRecord) {
@@ -61,6 +63,7 @@ export default memo(function PreviewPanel({
           </button>
         </div>
         <div className="preview-actions">
+          {onCompare && <button className="secondary" onClick={onCompare}>Compare</button>}
           <button className="secondary" onClick={() => handleOpenTask(record)}>
             Open task
           </button>

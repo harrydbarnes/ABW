@@ -449,3 +449,51 @@ test("late preview failures cannot evict a replacement after clearing the cache"
     assert.equal(calls, 2);
   }
 });
+
+import { ADAPTIVE, idleMinutes, matchesFor, summarise, taskId, taskKey } from "../src/lib/wrikePerformance.ts";
+import { parseWorkspaces, validLocation } from "../src/lib/workspaces.ts";
+
+test("regional Wrike task links match across redirects but preserve targeted links", () => {
+  const url = "https://app-eu.wrike.com/open.htm?id=1234&noredirect&utm_source=mail";
+  assert.equal(taskKey(url), taskKey("https://www.wrike.com/workspace.htm#IE=1234"));
+  assert.equal(taskId("https://app.wrike.com/tasks/1234"), "1234");
+  for (const raw of [url + "&comment=12", url + "&id=5678", url.replace("https:", "http:"),
+    "https://www.wrike.com/workspace.htm#FO=1234", "https://external.test/open.htm?id=1234",
+    "https://login.wrike.com/open.htm?id=1234", "about:blank"]) assert.equal(taskId(raw), null);
+});
+
+test("adaptive suspension leaves fixed and off preferences alone", () => {
+  assert.deepEqual([0,59,60,74,75,84,85,100,null].map(n => idleMinutes(ADAPTIVE,n)),
+    [30,30,15,15,5,5,2,2,15]);
+  assert.equal(idleMinutes(0,99), 0);
+  assert.equal(idleMinutes(60,99), 60);
+});
+
+test("workspaces only restore allowed Wrike pages", () => {
+  const url = "https://app-eu.wrike.com/workspace.htm#IE=4567";
+  const group = {name:"Test",session:{tabs:[{id:"abc",title:"Draft",mode:"standard",url}]}};
+  assert.deepEqual(parseWorkspaces(JSON.stringify([null, {}, group])), [group]);
+  for (const bad of ["javascript:alert(1)", "https://www.wrike.com.fake.test/", "https://login.wrike.com/",
+    "https://www.wrike.com/login", "https://www.wrike.com/?token=secret"]) assert.equal(validLocation(bad),false);
+});
+
+test("quick switch bounds matching work and summarises session latency", () => {
+  let visited = 0;
+  const item = {get label(){visited++;return "Campaign";},details:"12345",kind:"File"};
+  assert.equal(matchesFor(Array(10000).fill(item),"#12345 camp").length,30);
+  assert.equal(visited,30);
+  assert.equal(summarise([4,2,10,1,8]), "4 ms median · 10 ms p95 · 5 samples");
+});
+
+test("benchmark quick switch with a 10,000-item local history", t => {
+  const history = Array.from({length:10000}, (_,i) => ({label:"Ticket " + i,details:"Account",kind:"Recent"}));
+  const samples = [];
+  for (let i=0; i<20; i++) {
+    const start = performance.now();
+    const results = matchesFor(history,"ticket 9999");
+    samples.push(performance.now()-start);
+    assert.equal(results.length,1);
+  }
+  t.diagnostic(summarise(samples));
+  assert.ok(samples.sort((a,b) => a-b)[9] < 100, "Median search exceeded 100 ms");
+});

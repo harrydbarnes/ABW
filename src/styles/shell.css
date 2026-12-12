@@ -1712,3 +1712,16 @@ input:focus-visible {
 }
 
 .task-side-preview .preview-panel { height: 100%; box-sizing: border-box; }
+
+.quick-switch footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.quick-switch footer small { color: var(--muted); }
+.quick-switch footer button { background: var(--surface-soft); border-radius: 6px; }
+.quick-switch header h2 { flex: 1; margin: 0; }
+.quick-switch header { margin-bottom: 10px; }
+.quick-switch button:hover { color: var(--accent); }

@@ -29,11 +29,19 @@ FunctionEnd
     Call AbwCaptureStartup
   abw_preinstall_done:
     IfFileExists "$INSTDIR\abw.exe" 0 abw_preinstall_host_done
+    ; Probe write access without modifying the binary. A running image
+    ; cannot be opened for writing. Only start PowerShell on contention.
+    System::Call 'kernel32::CreateFileW(w "$INSTDIR\abw.exe", i 0x40000000, i 7, p 0, i 3, i 0, p 0) p.r0'
+    StrCmp $0 -1 abw_preinstall_busy
+    System::Call 'kernel32::CloseHandle(p r0)'
+    Goto abw_preinstall_host_done
+  abw_preinstall_busy:
     InitPluginsDir
     SetOutPath "$PLUGINSDIR"
     File /oname=stop-native-po-host.ps1 "${ABW_INSTALLER_ASSETS}\stop-native-po-host.ps1"
     nsExec::ExecToLog /TIMEOUT=12000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "$PLUGINSDIR\stop-native-po-host.ps1" -InstallDirectory "$INSTDIR"'
     Pop $R0
+    DetailPrint "ABW host cleanup result $R0"
     SetOutPath "$INSTDIR"
   abw_preinstall_host_done:
 !macroend

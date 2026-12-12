@@ -2366,14 +2366,27 @@
   };
   const start = () => {
     apply();
-    let observer = null;
-    if (document.body) {
-      observer = new MutationObserver(scheduleApply);
-      observer.observe(document.body, {
-        childList: true,
-        subtree: true
-      });
-    }
+    const observer = new MutationObserver(scheduleApply);
+    const observeBody = () => {
+      if (document.body && !document.hidden) {
+        observer.observe(document.body, { childList: true, subtree: true });
+      }
+    };
+    const syncBodyObserver = () => {
+      if (document.hidden) {
+        observer.disconnect();
+        window.clearTimeout(overlayTimer);
+        window.clearTimeout(abwSpellApplyTimer);
+        overlayTimer = abwSpellApplyTimer = 0;
+        abwPendingSpellNodes.clear();
+      } else {
+        observeBody();
+        // Reconcile only after the newly selected tab has painted.
+        scheduleApply([{ addedNodes: [document.body] }]);
+      }
+    };
+    observeBody();
+    document.addEventListener("visibilitychange", syncBodyObserver);
     let themeObserver = null;
     if (abwIsTopFrame) {
       themeObserver = new MutationObserver(() => abwScheduleThemeDetect(200));
@@ -2417,7 +2430,8 @@
         window.cancelAnimationFrame(abwProofingRafId);
         abwProofingRafId = 0;
       }
-      observer?.disconnect();
+      document.removeEventListener("visibilitychange", syncBodyObserver);
+      observer.disconnect();
       themeObserver?.disconnect();
       abwCornerResizeObserver?.disconnect();
     };

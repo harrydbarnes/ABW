@@ -30,7 +30,7 @@ const features = [
   {
     icon: "sleep",
     title: "Tabs sleep when idle",
-    description: "Tabs sleep after 30 minutes of inactivity and when ABW is minimised to the tray.",
+    description: "Tabs sleep after 15 minutes of inactivity and when ABW is minimised to the tray.",
   },
   {
     icon: "file",

@@ -207,3 +207,13 @@ Pair ABW with your installed extension once. In Chrome, open **Extensions**, ena
 ```
 
 If ABW was installed in a different folder, use the full path to its installed executable. The ordinary **Check PO** button remains available when the background connection is unavailable.
+
+### Working faster in ABW
+
+- Use **Ctrl+K** to search recent tickets, tabs and downloaded files. Enter a numeric task ID or paste a supported Wrike link. **Shift+Enter** opens a separate tab. Links targeting comments or attachments retain their full destination.
+- In Quick switch, choose **Save tab group** to store the current Wrike tabs and split locally. **Workspaces** reopens a group alongside your current tabs. Removing a group leaves its tabs open. This saves locations, not drafts or document contents.
+- Right-click a Wrike tab and choose **Copy linked title** for Teams or Outlook. Plain text apps receive both title and URL.
+- In **Files**, choose **Compare** when at least two downloaded PDFs or spreadsheets are available. Each side has its own file selector and preview controls. This is a visual comparison.
+- In **Settings**, choose **Adaptive** for background tabs to sleep after 30, 15, 5 or 2 minutes as system memory usage reaches 0%, 60%, 75% or 85%. Fixed timers and Off still work. Visible panes stay awake. Sleeping tabs may pause Wrike notifications and live updates.
+- Workspace diagnostics summarise the last 64 warm tab commands and Quick switch openings in this session. These timings measure shell operations, not completion of remote Wrike requests.
+- **Install on quit** downloads a signed update in the current session. Wait for confirmation before quitting. Hiding in the tray leaves the update pending. Cancel in Settings before quitting if needed. Force-closing ABW discards the staged download.
