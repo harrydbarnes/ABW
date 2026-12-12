@@ -330,13 +330,14 @@ export async function checkForAppUpdate(): Promise<AppUpdateCheckResult> {
 
 export async function installAppUpdate(
   onEvent: (event: AppUpdateDownloadEvent) => void,
+  onQuit = false,
 ): Promise<void> {
   if (!desktopRuntime) {
     return;
   }
   const channel = new Channel<AppUpdateDownloadEvent>();
   channel.onmessage = onEvent;
-  await invokeDesktop("install_update", { onEvent: channel });
+  await invokeDesktop("install_update", { onEvent: channel, onQuit });
 }
 
 export async function openSourceTask(record: DownloadRecord, tabId?: string): Promise<void> {
@@ -639,4 +640,12 @@ export async function financeRunPrismaAction(
 export async function financeExportXlsx(favouriteId: string): Promise<string | null> {
   if (!desktopRuntime) return null;
   return invokeDesktop<string | null>("finance_export_xlsx", { favouriteId });
+}
+
+export async function memoryPressure(): Promise<number | null> {
+  return desktopRuntime ? invokeDesktop<number | null>("memory_pressure") : null;
+}
+
+export async function cancelStagedUpdate() {
+  if (desktopRuntime) await invokeDesktop("cancel_staged_update");
 }

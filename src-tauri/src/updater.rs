@@ -3,7 +3,7 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use tauri::{ipc::Channel, AppHandle, State};
+use tauri::{ipc::Channel, AppHandle, Manager, State};
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
 
 const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(20);
@@ -12,6 +12,41 @@ const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub struct PendingUpdateState(pub Mutex<Option<Update>>);
+
+// Keep the signed package in process until a confirmed quit, never a tray hide.
+#[derive(Default)]
+pub struct StagedUpdate(Mutex<Option<(Update, Vec<u8>)>>);
+
+#[tauri::command]
+pub fn cancel_staged_update(staged: State<'_, StagedUpdate>) -> Result<(), String> {
+    staged
+        .0
+        .lock()
+        .map_err(|_| "Update queue unavailable.".to_owned())?
+        .take();
+    Ok(())
+}
+
+pub fn finish_quit(app: &AppHandle) {
+    let package = app
+        .state::<StagedUpdate>()
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    if let Some((update, bytes)) = package {
+        if let Err(error) = update.restart_after_install(false).install(bytes) {
+            use tauri_plugin_dialog::DialogExt;
+            let handle = app.clone();
+            app.dialog()
+                .message(friendly_install_error(&error))
+                .title("Update failed. Try again from Settings.")
+                .show(move |_| handle.exit(0));
+            return;
+        }
+    }
+    app.exit(0);
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -110,6 +145,7 @@ pub async fn install_update(
     app: AppHandle,
     pending: State<'_, PendingUpdateState>,
     on_event: Channel<UpdateDownloadEvent>,
+    on_quit: bool,
 ) -> Result<(), String> {
     let mut update = {
         let mut guard = pending
@@ -142,7 +178,7 @@ pub async fn install_update(
     let finish_channel = on_event;
 
     let result = update
-        .download_and_install(
+        .download(
             move |chunk_length, content_length| {
                 if !started {
                     started = true;
@@ -165,12 +201,19 @@ pub async fn install_update(
         )
         .await;
 
-    if let Err(error) = result {
-        if let Ok(mut guard) = pending.0.lock() {
-            *guard = Some(update);
-        }
-        return Err(friendly_install_error(&error));
+    let bytes = result.map_err(|error| friendly_install_error(&error))?;
+    if on_quit {
+        let staged = app.state::<StagedUpdate>();
+        let mut slot = staged
+            .0
+            .lock()
+            .map_err(|_| "Update queue unavailable.".to_owned())?;
+        *slot = Some((update, bytes));
+        return Ok(());
     }
+    update
+        .install(bytes)
+        .map_err(|error| friendly_install_error(&error))?;
 
     #[cfg(not(windows))]
     app.restart();

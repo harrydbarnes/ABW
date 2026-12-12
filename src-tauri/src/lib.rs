@@ -32,6 +32,22 @@ mod startup;
 mod updater;
 
 #[tauri::command]
+fn memory_pressure() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        // The OS writes only to this length-initialised stack buffer.
+        unsafe { (GlobalMemoryStatusEx(&mut status) != 0).then_some(status.dwMemoryLoad) }
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+#[tauri::command]
 async fn storage_health(app: AppHandle) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         Ok([
@@ -244,7 +260,7 @@ impl Default for Settings {
             spell_check: true,
             show_spell_check_in_topbar: false,
             launch_wrike_on_start: true,
-            show_launch_splash: true,
+            show_launch_splash: false,
             download_notifications: true,
             wrike_notifications: true,
             open_abw_at_system_startup: false,
@@ -258,7 +274,7 @@ impl Default for Settings {
             auto_match_wrike_theme: true,
             enable_finance_tab: false,
             has_seen_welcome: false,
-            suspend_inactive_tabs_minutes: 30,
+            suspend_inactive_tabs_minutes: 15,
             suspend_selected_tab_on_local_screens: false,
             custom_context_menu: true,
             use_native_wrike_image_viewer: true,
@@ -4228,7 +4244,7 @@ fn request_quit(app: &AppHandle, explicit: bool) {
         return;
     }
     if action == close_policy::CloseAction::Quit {
-        app.exit(0);
+        updater::finish_quit(app);
         return;
     }
     if state.quit_prompt_open.swap(true, Ordering::SeqCst) {
@@ -4248,7 +4264,7 @@ fn request_quit(app: &AppHandle, explicit: bool) {
                 .quit_prompt_open
                 .store(false, Ordering::SeqCst);
             if close_policy::finish_confirmation(confirmed).is_some() {
-                app.exit(0);
+                updater::finish_quit(&app);
             }
         });
 }
@@ -5089,13 +5105,13 @@ fn apply_spell_check_script(enabled: bool, auto_download: bool) -> &'static str 
         .get_or_init(|| {
             let enabled_literal = if enabled { "true" } else { "false" };
             let auto_download_literal = if auto_download { "true" } else { "false" };
-            include_str!("wrike-injected.js")
+            include_str!(concat!(env!("OUT_DIR"), "/wrike-injected.js"))
                 .replace(
                     "__ABW_TASK_PO__",
                     if auto_download {
                         ""
                     } else {
-                        include_str!("task-po.js")
+                        include_str!(concat!(env!("OUT_DIR"), "/task-po.js"))
                     },
                 )
                 .replace("__ABW_SPELL_CHECK_ENABLED__", enabled_literal)
@@ -5118,6 +5134,7 @@ pub fn run() {
         }))
         .manage(AppState::default())
         .manage(updater::PendingUpdateState::default())
+        .manage(updater::StagedUpdate::default())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -5217,6 +5234,8 @@ pub fn run() {
             downloads_storage_stats,
             get_wrike_tab_state,
             read_wrike_page_timing,
+            memory_pressure,
+            updater::cancel_staged_update,
             get_settings,
             get_storage_paths,
             hide_wrike_tabs,

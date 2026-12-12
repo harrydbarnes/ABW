@@ -246,6 +246,7 @@ export function createPreviewCache<
     };
     entry.promise = entry.promise
       .then((head) => {
+        if (pdfCache.get(record.id) !== entry) return head;
         const totalChunkBytes =
           (head?.initialChunk.byteLength ?? 0) + (head?.tailChunk?.byteLength ?? 0);
         if (!head || totalChunkBytes > PDF_CACHE_ENTRY_BYTE_LIMIT) {
@@ -259,7 +260,7 @@ export function createPreviewCache<
         return head;
       })
       .catch((error) => {
-        pdfCache.delete(record.id);
+        if (pdfCache.get(record.id) === entry) pdfCache.delete(record.id);
         throw error;
       });
     pdfCache.set(record.id, entry);
@@ -281,6 +282,7 @@ export function createPreviewCache<
     };
     entry.promise = entry.promise
       .then((preview) => {
+        if (spreadsheetCache.get(record.id) !== entry) return preview;
         entry.preview = preview;
         entry.ready = true;
         entry.sizeBytes = estimatePreviewSize(preview);
@@ -292,7 +294,7 @@ export function createPreviewCache<
         return preview;
       })
       .catch((error) => {
-        spreadsheetCache.delete(record.id);
+        if (spreadsheetCache.get(record.id) === entry) spreadsheetCache.delete(record.id);
         throw error;
       });
     spreadsheetCache.set(record.id, entry);
@@ -304,6 +306,8 @@ export function createPreviewCache<
     if (!cached || !cached.ready) {
       return;
     }
+    // A settled promise also retains its original result after a sheet update.
+    cached.promise = Promise.resolve(preview);
     cached.preview = preview;
     cached.accessedAt = Date.now();
     cached.sizeBytes = estimatePreviewSize(preview);

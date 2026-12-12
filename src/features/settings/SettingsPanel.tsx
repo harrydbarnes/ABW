@@ -1,3 +1,4 @@
+import { ADAPTIVE } from "../../lib/wrikePerformance";
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { normalizedStartupUrls, normalizeUrlInput } from "../../lib/workspaceUtils";
 import { readWrikePageTiming, type WrikePageTiming } from "../../lib/desktop";
@@ -16,6 +17,9 @@ export interface WorkspaceDiagnostics {
   initializedTabs: number;
   suspendedTabs: number;
   startupReadyMs: number | null;
+  warmSwitch: string;
+  quickOpen: string;
+  memory: string;
   activeWrikeTabId: string | null;
   pdfCacheEntries: number;
   pdfCacheBytes: number;
@@ -35,7 +39,7 @@ interface Props {
   onChange: (next: Settings) => void;
   onCheckForUpdates: () => void;
   onClearUnpinnedDownloads: () => void;
-  onInstallUpdate: () => void;
+  onInstallUpdate: (onQuit?: boolean) => void;
   onOpenDownloadsFolder: (target?: "downloads" | "previews" | "abw") => void;
   onPickStorageFolder: (initialPath?: string | null) => Promise<string | null>;
   onPreviewOnboarding: () => void;
@@ -689,7 +693,7 @@ export default memo(function SettingsPanel({
                 <small>
                   <HighlightText
                     query={query}
-                    text="Suspend hidden Wrike tabs after inactivity to reduce CPU and memory use while keeping your place."
+                    text="Suspend hidden Wrike tabs after inactivity to reduce CPU and memory use while keeping your place. Adaptive shortens the delay as Windows memory use rises."
                   />
                 </small>
               </span>
@@ -705,6 +709,7 @@ export default memo(function SettingsPanel({
                 value={settings.suspendInactiveTabsMinutes}
               >
                 <option value={0}>Off</option>
+                <option value={ADAPTIVE}>Adaptive (2 to 30 minutes)</option>
                 <option value={5}>5 minutes</option>
                 <option value={15}>15 minutes (Recommended)</option>
                 <option value={30}>30 minutes</option>
@@ -973,6 +978,9 @@ export default memo(function SettingsPanel({
                     Spreadsheets: {diagnostics.spreadsheetCacheEntries} ({formatStorageBytes(diagnostics.spreadsheetCacheBytes)})
                   </span>
                 </div>
+                <div><strong>Warm tab switch</strong><span>{diagnostics.warmSwitch}</span></div>
+                <div><strong>Quick switch</strong><span>{diagnostics.quickOpen}</span></div>
+                <div><strong>Memory policy</strong><span>{diagnostics.memory}</span></div>
               </div>
               {diagnostics.activeWrikeTabId && (
                 <PageTimingDiagnostic key={diagnostics.activeWrikeTabId} tabId={diagnostics.activeWrikeTabId} />
@@ -1230,7 +1238,7 @@ function AppUpdateSettings({
   updateState: AppUpdateState;
   onAutoCheckChange: (checked: boolean) => void;
   onCheckForUpdates: () => void;
-  onInstallUpdate: () => void;
+  onInstallUpdate: (onQuit?: boolean) => void;
 }) {
   const { phase, latestVersion, notes, pubDate, checkedAt, downloadedBytes, totalBytes, error } =
     updateState;
@@ -1271,6 +1279,8 @@ function AppUpdateSettings({
         : `Downloading ABW v${latestVersion ?? ""} (${formatStorageBytes(downloadedBytes)})...`;
   } else if (phase === "installing") {
     summary = `Verifying signature and installing ABW v${latestVersion ?? ""}. ABW will restart automatically.`;
+  } else if (phase === "staged") {
+    summary = "Update ready. Quit ABW to install it. Hiding in the tray keeps it pending.";
   } else if (phase === "up-to-date") {
     summary = `You're up to date on ABW v${appVersion}${checkedTime ? ` · Last checked at ${checkedTime}` : ""}.`;
   } else if (phase === "no-release") {
@@ -1304,13 +1314,14 @@ function AppUpdateSettings({
             <button
               className="primary-action"
               disabled={isBusy}
-              onClick={onInstallUpdate}
+              onClick={() => onInstallUpdate()}
             >
               Install v{latestVersion}
             </button>
           ) : null}
+          {phase === "available" && <button className="secondary-action" onClick={() => onInstallUpdate(true)}>Install on quit</button>}
           <button className="secondary-action" disabled={isBusy} onClick={onCheckForUpdates}>
-            {phase === "checking" ? "Checking..." : "Check for updates"}
+            {phase === "staged" ? "Cancel scheduled update" : phase === "checking" ? "Checking..." : "Check for updates"}
           </button>
         </div>
       </div>

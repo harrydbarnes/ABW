@@ -1,3 +1,6 @@
+import { ADAPTIVE, idleMinutes, summarise, taskId, taskKey } from "./lib/wrikePerformance";
+import { memoryPressure, cancelStagedUpdate } from "./lib/desktop";
+import { parseWorkspaces, storageKey, validLocation, type Workspace } from "./lib/workspaces";
 import {
   lazy,
   Suspense,
@@ -239,6 +242,12 @@ export function App() {
   const [startupReadyMs, setStartupReadyMs] = useState<number | null>(null);
   const [diagnosticsVersion, setDiagnosticsVersion] = useState(0);
   const [previewFromWrike, setPreviewFromWrike] = useState(false);
+  const samples = useRef({ warm: [] as number[], quick: [] as number[] });
+  const pressure = useRef<number | null>(null);
+  const quickStart = useRef(0);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [comparison, setComparison] = useState<[string, string] | null>(null);
+  useEffect(() => { if (screen !== "files") setComparison(null); }, [screen]);
   const [quickSwitchOpen, setQuickSwitchOpen] = useState(false);
   const openingQuickSwitchRef = useRef(false);
   const [sidePreview, setSidePreview] = useState<{ record: DownloadRecord; tabId: string } | null>(null);
@@ -613,6 +622,7 @@ export function App() {
   async function runUpdateCheck(manual: boolean) {
     if (
       updateRequestInFlightRef.current ||
+      appUpdatePhaseRef.current === "staged" ||
       appUpdatePhaseRef.current === "downloading" ||
       appUpdatePhaseRef.current === "installing"
     ) {
@@ -694,9 +704,17 @@ export function App() {
     }
   }
 
-  async function startUpdateInstall() {
+  async function cancelQueuedInstall() {
+    try {
+      await cancelStagedUpdate();
+      setAppUpdate(previous => ({ ...previous, phase: "available", dismissedPrompt: true }));
+    } catch (error) { setNotice(String(error)); }
+  }
+
+  async function startUpdateInstall(onQuit = false) {
     if (
       updateRequestInFlightRef.current ||
+      appUpdatePhaseRef.current === "staged" ||
       appUpdatePhaseRef.current === "downloading" ||
       appUpdatePhaseRef.current === "installing"
     ) {
@@ -712,6 +730,7 @@ export function App() {
       dismissedPrompt: false,
     }));
     try {
+      if (canPersistSessionRef.current) await persistWrikeSessionIfChanged();
       await installAppUpdate((event) => {
         if (event.event === "started") {
           setAppUpdate((current) => ({
@@ -727,13 +746,17 @@ export function App() {
             downloadedBytes: event.data.downloaded,
             totalBytes: event.data.contentLength ?? current.totalBytes,
           }));
-        } else if (event.event === "finished") {
+        } else if (!onQuit && event.event === "finished") {
           setAppUpdate((current) => ({
             ...current,
             phase: "installing",
           }));
         }
-      });
+      }, onQuit);
+      if (onQuit) {
+        setAppUpdate(current => ({ ...current, phase: "staged" }));
+        setNotice("Update ready. Quit ABW to install, or cancel in Settings.");
+      }
     } catch (error) {
       setAppUpdate((current) => ({
         ...current,
@@ -1094,14 +1117,23 @@ export function App() {
           : current,
       );
     }
+    // Measure inactivity from leaving a visible pane, even after a long read.
+    const activity = tabLastActiveAtRef.current;
+    return () => {
+      const leftAt = Date.now();
+      for (const id of visibleIds) {
+        if (activity.has(id)) activity.set(id, leftAt);
+      }
+    };
   }, [activeWrikeTabId, screen, wrikeSplit, settings.suspendSelectedTabOnLocalScreens]);
 
   useEffect(() => {
     if (!isDesktopRuntime() || settings.suspendInactiveTabsMinutes <= 0) {
       return;
     }
-    const thresholdMs = settings.suspendInactiveTabsMinutes * 60_000;
-    const intervalMs = Math.min(30_000, Math.max(5_000, Math.floor(thresholdMs / 4)));
+    const preference = settings.suspendInactiveTabsMinutes;
+    let live = true;
+    let sampling = false;
     const protectedTabIds = () => {
       const currentScreen = screenRef.current;
       if (currentScreen === "wrike") return visibleWrikeTabIds();
@@ -1110,7 +1142,18 @@ export function App() {
       }
       return [activeWrikeTabIdRef.current];
     };
-    const timer = window.setInterval(() => {
+    const checkIdle = async () => {
+      if (sampling) return;
+      if (preference === ADAPTIVE) {
+        sampling = true;
+        pressure.current = await memoryPressure().catch(() => null);
+        sampling = false;
+        if (!live) return;
+        if ((pressure.current ?? 0) >= 85 && screenRef.current === "wrike" && !sidePreview) {
+          clearAllPreviewCaches();
+        }
+      }
+      const thresholdMs = idleMinutes(preference, pressure.current) * 60_000;
       const now = Date.now();
       const activeIds = new Set(protectedTabIds());
       const alreadySuspended = suspendedTabIdsRef.current;
@@ -1156,9 +1199,17 @@ export function App() {
             pendingSuspendTabIdsRef.current.delete(tabId);
           });
       }
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-  }, [settings.suspendInactiveTabsMinutes, settings.suspendSelectedTabOnLocalScreens]);
+    };
+    void checkIdle();
+    const timer = window.setInterval(() => void checkIdle(), 30_000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [settings.suspendInactiveTabsMinutes, settings.suspendSelectedTabOnLocalScreens, sidePreview]);
+
+  useEffect(() => {
+    if (screen !== "wrike" || sidePreview) return;
+    const timer = window.setTimeout(clearAllPreviewCaches, 5 * 60_000);
+    return () => window.clearTimeout(timer);
+  }, [screen, sidePreview]);
 
   useEffect(() => {
     const closeMenu = () => {
@@ -1232,6 +1283,9 @@ export function App() {
     [deferredSearch, downloads, filter, settings.pinnedDownloadIds, showPreviewedFiles],
   );
 
+  const comparable = useMemo(() => screen === "files"
+    ? downloads.filter(file => file.kind === "pdf" || file.kind === "spreadsheet") : [], [screen, downloads]);
+  const pair = comparison?.map(id => comparable.find(file => file.id === id));
   const selectedRecord =
     (previewFromWrike ? downloads.find((record) => record.id === selectedId) : undefined) ??
     visibleDownloads.find((record) => record.id === selectedId) ??
@@ -1453,6 +1507,9 @@ export function App() {
       ),
     );
     if (coldLinkUrl) {
+      const id = taskId(coldLinkUrl);
+      const matching = id && nextTabs.find(tab => taskId(tab.url) === id);
+      if (matching) return openWrikeTabSet(nextTabs, matching.id, null, background);
       const linkTab = createWrikeTab(
         createTabId("tab"),
         `New tab ${nextTabs.length + 1}`,
@@ -1710,7 +1767,8 @@ export function App() {
     }
     setTicketModal(null);
     const tabs = wrikeTabsRef.current;
-    const existing = tabs.find((tab) => tab.mode === "standard" && tab.url === url);
+    const key = taskKey(url);
+    const existing = tabs.find((tab) => tab.mode === "standard" && taskKey(tab.url) === key);
     if (existing) {
       await showWrike(existing.id);
       return;
@@ -1930,7 +1988,20 @@ export function App() {
     window.addEventListener("pointercancel", finish);
   }
 
+  function recordLatency(kind: "warm" | "quick", started: number) {
+    const list = samples.current[kind];
+    list.push(performance.now() - started);
+    if (list.length > 64) list.shift();
+  }
+
   async function showWrike(tabId = activeWrikeTabId) {
+    const started = performance.now();
+    const warm = initializedTabIdsRef.current.has(tabId) && !suspendedTabIdsRef.current.has(tabId);
+    await switchWrike(tabId);
+    if (warm && activeWrikeTabIdRef.current === tabId) recordLatency("warm", started);
+  }
+
+  async function switchWrike(tabId: string) {
     const gen = ++screenGenerationRef.current;
     const tabs = wrikeTabsRef.current;
     const tab = tabs.find((candidate) => candidate.id === tabId);
@@ -2045,8 +2116,11 @@ export function App() {
     }
   }
 
-  async function addWrikeTab(initialUrl?: string, restoredTab?: WrikeTab) {
+  async function addWrikeTab(initialUrl?: string, restoredTab?: WrikeTab, duplicate = false) {
     const tabs = wrikeTabsRef.current;
+    const id = !duplicate && !restoredTab && initialUrl && taskId(initialUrl);
+    const existing = id && tabs.find(tab => tab.mode === "standard" && taskId(tab.url) === id);
+    if (existing) return showWrike(existing.id);
     const nextTabNumber = tabs.length + 1;
     const url = initialUrl || normalizedStartupUrls()[0];
     const next: WrikeTab = {
@@ -2207,6 +2281,24 @@ export function App() {
       const copied = document.execCommand("copy");
       textarea.remove();
       return copied;
+    }
+  }
+
+  async function copySmartLink(tab: WrikeTab) {
+    setTabMenu(null);
+    if (!validLocation(tab.url)) return setNotice("Choose a Wrike task first.");
+    const link = document.createElement("a");
+    link.href = tab.url;
+    link.textContent = tab.title || tab.url;
+    const text = link.textContent + " · " + tab.url;
+    try {
+      await navigator.clipboard.write([new ClipboardItem({
+        "text/plain": new Blob([text], { type: "text/plain" }),
+        "text/html": new Blob([link.outerHTML], { type: "text/html" }),
+      })]);
+      setNotice("Copied linked title");
+    } catch {
+      setNotice(await copyTextToClipboard(text) ? "Copied title and URL" : "Unable to copy link");
     }
   }
 
@@ -2386,6 +2478,10 @@ export function App() {
           },
           { item: "Separator" },
           {
+            text: "Copy linked title",
+            action: () => void copySmartLink(tab),
+          },
+          {
             text: "Copy link",
             action: () => void copyTabLink(tab),
           },
@@ -2540,6 +2636,10 @@ export function App() {
   async function openQuickSwitch() {
     if (quickSwitchOpen || openingQuickSwitchRef.current || welcomeMode || isLaunchSplashVisible) return;
     openingQuickSwitchRef.current = true;
+    quickStart.current = performance.now();
+    void import("./features/tickets/QuickSwitcher");
+    try { setWorkspaces(parseWorkspaces(localStorage.getItem(storageKey))); }
+    catch { setNotice("Saved workspaces unavailable"); }
     setIsTopbarActionsMenuOpen(false);
     setTabMenu(null);
     setTicketModal(null);
@@ -2567,6 +2667,48 @@ export function App() {
     }
   }
 
+  function storeGroups(next: Workspace[]) {
+    localStorage.setItem(storageKey, JSON.stringify(next));
+    setWorkspaces(next);
+  }
+
+  function saveGroup(name: string) {
+    const session = currentWrikeSession();
+    session.tabs = session.tabs.filter(tab => tab.mode === "standard" && validLocation(tab.url));
+    if (!session.tabs.length) throw Error("Open a Wrike workspace or task first.");
+    if (workspaces.some(group => group.name.toLowerCase() === name.toLowerCase())) {
+      throw Error("Choose a different group name.");
+    }
+    storeGroups([{ name, session }, ...workspaces]);
+  }
+
+  async function openGroup({ session }: Workspace) {
+    const tabs = [...wrikeTabsRef.current];
+    const aliases = new Map<string, string>();
+    for (const saved of session.tabs) {
+      if (!validLocation(saved.url)) continue;
+      const key = taskKey(saved.url);
+      let tab = tabs.find(candidate => candidate.mode === "standard" &&
+        taskKey(candidate.url) === key && !Array.from(aliases.values()).includes(candidate.id));
+      if (!tab) {
+        tab = { ...createWrikeTab(createTabId("group"), saved.title, saved.url), isTitleLoading: false };
+        tabs.push(tab);
+      }
+      aliases.set(saved.id, tab.id);
+    }
+    wrikeTabsRef.current = tabs;
+    setWrikeTabs(tabs);
+    const focus = aliases.get(session.activeTabId) ?? aliases.values().next().value;
+    if (!focus) return restoreWrikeView();
+    const left = session.split && aliases.get(session.split.leftTabId);
+    const right = session.split && aliases.get(session.split.rightTabId);
+    if (left && right && left !== right) {
+      return showWrikeSplit({ leftTabId: left, rightTabId: right }, focus === right ? right : left);
+    }
+    syncWrikeSplitRef(null);
+    await showWrike(focus);
+  }
+
   function quickSwitchItems(): QuickSwitchItem[] {
     function act(action: () => Promise<void>) {
       return () => {
@@ -2574,29 +2716,38 @@ export function App() {
         void action().catch((error) => setNotice(`Unable to open selection: ${String(error)}`));
       };
     }
-    const openUrls = new Set(wrikeTabs.map((tab) => tab.url));
+    const openUrls = new Set(wrikeTabs.map((tab) => taskKey(tab.url)));
     const items: QuickSwitchItem[] = wrikeTabs.map((tab) => ({
       id: tab.id,
       label: tab.title,
       details: tab.url ?? "",
       kind: "Open tab",
       activate: act(() => showWrike(tab.id)),
-      openNew: tab.url ? act(() => addWrikeTab(tab.url!)) : undefined,
+      openNew: tab.url ? act(() => addWrikeTab(tab.url!, undefined, true)) : undefined,
     }));
+    for (const group of workspaces) {
+      items.push({
+        id: "group:" + group.name, kind: "Workspace", label: group.name,
+        details: group.session.tabs.map(tab => tab.title).join(" "),
+        activate: act(() => openGroup(group)),
+        remove: () => storeGroups(workspaces.filter(item => item !== group)),
+        count: group.session.tabs.length,
+      });
+    }
     for (const [kind, tickets] of [
       ["Favourite", settings.favoriteTickets],
       ["Recent ticket", settings.visitHistory],
     ] as const) {
       for (const ticket of tickets) {
-        if (openUrls.has(ticket.url)) continue;
-        openUrls.add(ticket.url);
+        if (openUrls.has(taskKey(ticket.url))) continue;
+        openUrls.add(taskKey(ticket.url));
         items.push({
           id: `${kind}-${ticket.id}`,
           label: ticket.title,
           details: [ticket.client, ticket.details, ticket.url].filter(Boolean).join(" "),
           kind,
           activate: act(() => openTicketUrl(ticket.url, ticket.title)),
-          openNew: act(() => addWrikeTab(ticket.url)),
+          openNew: act(() => addWrikeTab(ticket.url, undefined, true)),
         });
       }
     }
@@ -3179,6 +3330,9 @@ export function App() {
             </span>
           </div>
           <div className="update-banner-actions">
+            {appUpdate.phase === "available" && (
+              <button className="update-banner-secondary" onClick={() => void startUpdateInstall(true)}>Install on quit</button>
+            )}
             {appUpdate.phase === "available" ? (
               <button
                 className="update-banner-primary"
@@ -3300,6 +3454,7 @@ export function App() {
             Exit split view
           </button>
           <span className="menu-separator" />
+          <button onClick={() => void copySmartLink(menuTab)} role="menuitem">Copy linked title</button>
           <button onClick={() => void copyTabLink(menuTab)} role="menuitem">
             <MaterialIcon kind="link" />
             Copy link
@@ -3386,6 +3541,26 @@ export function App() {
                 </p>
               </>
             ) : null}
+          </section>
+        ) : screen === "files" && pair?.[0] && pair[1] ? (
+          <section className="compare-files" aria-label="Compare attachments">
+            <header>
+              <strong>Compare files</strong>
+              <button className="secondary-action" onClick={() => setComparison(null)}>Back to files</button>
+            </header>
+            {pair.map((file, index) => (
+              <section key={index}>
+                <select aria-label={index ? "Second file" : "First file"} value={file!.id}
+                  onChange={event => setComparison(index ? [pair[0]!.id, event.target.value] : [event.target.value, pair[1]!.id])}>
+                  {comparable.map(option => <option key={option.id} value={option.id} disabled={option.id === pair[1-index]?.id}>
+                    {option.fileName} · {new Date(option.downloadedAt).toLocaleString("en-GB")}
+                  </option>)}
+                </select>
+                <Suspense fallback={<p>Opening file…</p>}>
+                  <PreviewPanel key={file!.id} record={file!} onOpenSourceTask={record => void openRecordSourceTask(record)} />
+                </Suspense>
+              </section>
+            ))}
           </section>
         ) : screen === "files" ? (
           <div
@@ -3487,6 +3662,13 @@ export function App() {
                   onPreviewBesideTask={isDesktopRuntime() && !isCompactViewport
                     ? (record) => void previewBesideTask(record) : undefined}
                   onRevealDownload={revealDownloadedFile}
+                  onCompare={selectedRecord && comparable.length > 1 && comparable.includes(selectedRecord)
+                    ? () => {
+                        const others = comparable.filter(file => file.id !== selectedRecord.id);
+                        const second = others.find(file => file.fileName === selectedRecord.fileName)
+                          ?? others.find(file => file.kind === selectedRecord.kind) ?? others[0];
+                        setComparison([selectedRecord.id, second.id]);
+                      } : undefined}
                   record={selectedRecord}
                 />
               </Suspense>
@@ -3517,6 +3699,11 @@ export function App() {
                   initializedTabs: wrikeTabs.filter((tab) => initializedTabIdsRef.current.has(tab.id)).length,
                   suspendedTabs: suspendedTabIds.length,
                   startupReadyMs,
+                  warmSwitch: summarise(samples.current.warm),
+                  quickOpen: summarise(samples.current.quick),
+                  memory: settings.suspendInactiveTabsMinutes === ADAPTIVE
+                    ? (pressure.current ?? "?") + "% used · " + idleMinutes(ADAPTIVE, pressure.current) + " min"
+                    : settings.suspendInactiveTabsMinutes ? settings.suspendInactiveTabsMinutes + " min" : "Off",
                   activeWrikeTabId: isDesktopRuntime() && initializedTabIdsRef.current.has(activeWrikeTabId)
                     ? activeWrikeTabId
                     : null,
@@ -3535,9 +3722,9 @@ export function App() {
                 storagePaths={storagePaths}
                 updateState={appUpdate}
                 onChange={(next) => void updateSettings(next)}
-                onCheckForUpdates={() => void runUpdateCheck(true)}
+                onCheckForUpdates={() => void (appUpdate.phase === "staged" ? cancelQueuedInstall() : runUpdateCheck(true))}
                 onClearUnpinnedDownloads={handleClearUnpinnedDownloads}
-                onInstallUpdate={() => void startUpdateInstall()}
+                onInstallUpdate={(later) => void startUpdateInstall(later)}
                 onOpenDownloadsFolder={handleOpenDownloadsFolder}
                 onPickStorageFolder={handlePickStorageFolder}
                 onPreviewOnboarding={() => setWelcomeMode("preview")}
@@ -3564,7 +3751,13 @@ export function App() {
       ) : null}
       {quickSwitchOpen ? (
         <Suspense fallback={null}>
-          <QuickSwitcher items={quickSwitchItems()} onClose={() => {
+          <QuickSwitcher items={quickSwitchItems()} onSave={saveGroup}
+            onReady={() => recordLatency("quick", quickStart.current)}
+            onTask={(id, duplicate) => {
+              setQuickSwitchOpen(false);
+              void addWrikeTab(preferredWrikeUrl("https://www.wrike.com/open.htm?id=" + id), undefined, duplicate)
+                .catch(error => setNotice(String(error)));
+            }} onClose={() => {
             setQuickSwitchOpen(false);
             if (screen === "wrike") void restoreWrikeView().catch((error) => setNotice(String(error)));
           }} />

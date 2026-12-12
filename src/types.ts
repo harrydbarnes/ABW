@@ -107,6 +107,7 @@ export type AppUpdatePhase =
   | "up-to-date"
   | "no-release"
   | "downloading"
+  | "staged"
   | "installing"
   | "error";
 
