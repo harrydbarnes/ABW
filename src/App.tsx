@@ -227,6 +227,7 @@ export function App() {
   const [downloads, setDownloads] = useState<DownloadRecord[]>([]);
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
   const [splitDropSide, setSplitDropSide] = useState<WrikePaneSide | null>(null);
+  const tabDropHandledRef = useRef(false);
   const [tabMenu, setTabMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
   const [isTopbarActionsMenuOpen, setIsTopbarActionsMenuOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -1572,6 +1573,15 @@ export function App() {
     syncActiveWrikeTabId(focusTabId);
     setScreen("wrike");
     const visibleIds = [nextSplit.leftTabId, nextSplit.rightTabId];
+    const layouts = currentWrikeLayouts(nextSplit, focusTabId);
+    await resizeWrikeTabs(
+      layouts,
+      topBannerInsetRef.current,
+      wrikeSplitRatioRef.current,
+    ).catch(() => undefined);
+    if (screenGenerationRef.current !== gen) {
+      return;
+    }
     const launchOrder =
       focusTabId === nextSplit.leftTabId
         ? [nextSplit.leftTabId, nextSplit.rightTabId]
@@ -1592,19 +1602,26 @@ export function App() {
           );
         }
         await launchWrike(tabId, launchUrl);
-        initializedTabIdsRef.current.add(tabId);
-        visibleWrikeTabIdsRef.current.add(tabId);
-        tabLastActiveAtRef.current.set(tabId, Date.now());
+        if (screenGenerationRef.current === gen) {
+          initializedTabIdsRef.current.add(tabId);
+          visibleWrikeTabIdsRef.current.add(tabId);
+          tabLastActiveAtRef.current.set(tabId, Date.now());
+        }
       }),
     );
+    if (screenGenerationRef.current !== gen) {
+      return;
+    }
     await resizeWrikeTabs(
-      currentWrikeLayouts(nextSplit, focusTabId),
+      layouts,
       topBannerInsetRef.current,
       wrikeSplitRatioRef.current,
     ).catch(() => undefined);
+    if (screenGenerationRef.current !== gen) {
+      return;
+    }
     await hideOnlyVisibleWrikeTabs(visibleIds);
     if (screenGenerationRef.current !== gen) {
-      await hideOnlyVisibleWrikeTabs([]).catch(() => undefined);
       return;
     }
     await focusWrikeTab(focusTabId).catch(() => undefined);
@@ -1973,12 +1990,12 @@ export function App() {
       launchWrike(tabId, launchUrl),
       hideOnlyVisibleWrikeTabs([tabId]),
     ]);
+    if (screenGenerationRef.current !== gen) {
+      return;
+    }
     initializedTabIdsRef.current.add(tabId);
     visibleWrikeTabIdsRef.current.add(tabId);
     tabLastActiveAtRef.current.set(tabId, Date.now());
-    if (screenGenerationRef.current !== gen) {
-      await hideOnlyVisibleWrikeTabs([]).catch(() => undefined);
-    }
   }
 
   async function showWrikeHome() {
@@ -2285,6 +2302,11 @@ export function App() {
   }
 
   function handleTabDragStart(event: DragEvent<HTMLDivElement>, tabId: string) {
+    if (wrikeTabsRef.current.length <= 1) {
+      event.preventDefault();
+      return;
+    }
+    tabDropHandledRef.current = false;
     setDraggedTabId(tabId);
     setSplitDropSide(null);
     event.dataTransfer.effectAllowed = "move";
@@ -2296,18 +2318,27 @@ export function App() {
 
   function handleTabDrop(event: DragEvent<HTMLDivElement>, targetId: string) {
     event.preventDefault();
+    if (wrikeTabsRef.current.length <= 1) {
+      return;
+    }
+    tabDropHandledRef.current = true;
     const sourceId = event.dataTransfer.getData("text/plain") || draggedTabId;
     if (sourceId) {
       reorderTabs(sourceId, targetId);
     }
     setDraggedTabId(null);
     setSplitDropSide(null);
+    if (screen === "wrike") {
+      void restoreWrikeView();
+    }
   }
 
   function handleTabDragEnd() {
     setDraggedTabId(null);
     setSplitDropSide(null);
-    if (screen === "wrike") {
+    const handledDrop = tabDropHandledRef.current;
+    tabDropHandledRef.current = false;
+    if (screen === "wrike" && !handledDrop) {
       void restoreWrikeView();
     }
   }
@@ -2333,10 +2364,11 @@ export function App() {
   }
 
   function handleSplitDrop(event: DragEvent<HTMLElement>) {
-    if (!draggedTabId) {
+    if (!draggedTabId || wrikeTabsRef.current.length <= 1) {
       return;
     }
     event.preventDefault();
+    tabDropHandledRef.current = true;
     const tabId = draggedTabId;
     const side = sideFromPointer(event.clientX);
     setDraggedTabId(null);
@@ -2772,7 +2804,7 @@ export function App() {
                   newWrikeTabId === tab.id ? "entering" : "",
                   draggedTabId === tab.id ? "dragging" : "",
                 ].join(" ")}
-                draggable
+                draggable={wrikeTabs.length > 1}
                 key={tab.id}
                 onClick={() => void showWrike(tab.id)}
                 onContextMenu={(event) => void showTabContextMenu(event, tab)}

@@ -375,7 +375,7 @@
         rect.width >= Math.min(260, viewportWidth * 0.28) &&
         rect.height >= viewportHeight * 0.55
       ) {
-        const nextLeft = `${Math.floor(rect.left) - 1}px`;
+        const nextLeft = `${Math.round(rect.left) - 3}px`;
         const nextTop = `${Math.floor(Math.max(0, rect.top)) - 1}px`;
         if (existingCorner.style.left !== nextLeft) existingCorner.style.left = nextLeft;
         if (existingCorner.style.top !== nextTop) existingCorner.style.top = nextTop;
@@ -577,13 +577,30 @@
       return;
     }
 
+    const seamStyleId = "abw-wrike-corner-seam-style";
+    if (!document.getElementById(seamStyleId)) {
+      const seamStyle = document.createElement("style");
+      seamStyle.id = seamStyleId;
+      seamStyle.textContent = `
+        [data-application="sidebar-container"] .sidebar-splitter .splitter__divider,
+        [data-application="sidebar-splitter"] .splitter__divider {
+          top: 12px !important;
+        }
+        html.abw-modal-scrim-active [data-application="sidebar-container"] .sidebar-splitter .splitter__divider,
+        html.abw-modal-scrim-active [data-application="sidebar-splitter"] .splitter__divider {
+          opacity: 0 !important;
+        }
+      `;
+      (document.head || document.documentElement)?.append?.(seamStyle);
+    }
+
     const corner = existing || document.createElement("div");
     if (!existing) {
       corner.id = cornerId;
       corner.setAttribute("aria-hidden", "true");
       Object.assign(corner.style, {
         position: "fixed",
-        width: "13px",
+        width: "15px",
         height: "13px",
         pointerEvents: "none",
         zIndex: "2147483646",
@@ -593,12 +610,12 @@
     if (!corner.firstElementChild) {
       const svgNs = "http://www.w3.org/2000/svg";
       const svg = document.createElementNS(svgNs, "svg");
-      svg.setAttribute("width", "13");
+      svg.setAttribute("width", "15");
       svg.setAttribute("height", "13");
-      svg.setAttribute("viewBox", "-1 -1 13 13");
+      svg.setAttribute("viewBox", "-3 -1 15 13");
       svg.setAttribute("fill", "none");
       const path = document.createElementNS(svgNs, "path");
-      path.setAttribute("d", "M-1 -1H12V0A12 12 0 0 0 0 12H-1Z");
+      path.setAttribute("d", "M-3 -1H12V0A12 12 0 0 0 0 12H-3Z");
       path.setAttribute("fill", "currentColor");
       svg.append(path);
       corner.append(svg);
@@ -607,7 +624,7 @@
       document.body.append(corner);
     }
     abwCornerLastSidebarColor = sidebarColor;
-    const nextLeft = `${Math.floor(cornerLeft) - 1}px`;
+    const nextLeft = `${Math.round(cornerLeft) - 3}px`;
     const nextTop = `${Math.floor(cornerTop) - 1}px`;
     if (corner.style.left !== nextLeft) corner.style.left = nextLeft;
     if (corner.style.top !== nextTop) corner.style.top = nextTop;
@@ -1074,17 +1091,20 @@
     };
 
     let applied = false;
+    let activeScrimCount = 0;
     for (const dialogEl of collectDeep("dialog")) {
       const rect = dialogEl.getBoundingClientRect?.();
       if (!rect || rect.width <= 0 || rect.height <= 0) continue;
       if (dialogEl.dataset?.abwNeutralBackdrop === "1") {
         dialogEl.style.setProperty("--abw-sidebar-right", sidebarRightPx);
+        activeScrimCount += 1;
         continue;
       }
       const backdropStyle = window.getComputedStyle?.(dialogEl, "::backdrop");
       const alpha = parseScrimAlpha(backdropStyle?.backgroundColor);
       if (alpha !== null) {
         applyScrimNeutralStyle(dialogEl, alpha, true);
+        activeScrimCount += 1;
         applied = true;
       }
     }
@@ -1117,11 +1137,17 @@
       if (el.matches?.('aside, nav, main, [role="main"], [class*="sidebar" i], [class*="workspace" i]')) {
         continue;
       }
+      const rect = el.getBoundingClientRect?.();
       if (el.dataset?.abwNeutralBackdrop === "1") {
         el.style.setProperty("--abw-sidebar-right", sidebarRightPx);
+        if (rect && rect.width >= vw * 0.85 && rect.height >= vh * 0.85) {
+          const st = window.getComputedStyle?.(el);
+          if (!st || (st.visibility !== "hidden" && st.display !== "none")) {
+            activeScrimCount += 1;
+          }
+        }
         continue;
       }
-      const rect = el.getBoundingClientRect?.();
       if (!rect || rect.left > 8 || rect.top > 8 || rect.width < vw * 0.85 || rect.height < vh * 0.85) {
         continue;
       }
@@ -1136,9 +1162,11 @@
       const alpha = parseScrimAlpha(style.backgroundColor, Number.isFinite(opacity) ? opacity : 1);
       if (alpha !== null) {
         applyScrimNeutralStyle(el, alpha, false);
+        activeScrimCount += 1;
         applied = true;
       }
     }
+    document.documentElement?.classList?.toggle("abw-modal-scrim-active", activeScrimCount > 0);
     if (applied) {
       abwScheduleCornerSync();
     }

@@ -1068,19 +1068,34 @@ test('corner radius anchors to the main content edge next to the sidebar even wh
   const body = new FakeElement({ left: 0, right: 1200, top: 0, width: 1200, height: 800 }, 'rgb(255, 255, 255)');
   let cornerNode = null;
 
+  const appendedNodes = [];
   const doc = {
     hidden: false,
     body: {
       append(node) { cornerNode = node; node.isConnected = true; },
     },
-    documentElement: { clientWidth: 1200, clientHeight: 800 },
-    getElementById: (id) => (cornerNode && cornerNode.id === id ? cornerNode : null),
+    documentElement: {
+      clientWidth: 1200,
+      clientHeight: 800,
+      append(node) { appendedNodes.push(node); node.isConnected = true; },
+    },
+    getElementById: (id) => {
+      if (cornerNode && cornerNode.id === id) return cornerNode;
+      return appendedNodes.find((n) => n.id === id) || null;
+    },
     createElement: () => {
-      const el = new FakeElement({ left: 0, right: 13, top: 0, width: 13, height: 13 }, '');
+      const el = new FakeElement({ left: 0, right: 15, top: 0, width: 15, height: 13 }, '');
       el.isConnected = false;
+      el.attrs = {};
+      el.setAttribute = (k, v) => { el.attrs[k] = v; };
       return el;
     },
-    createElementNS: () => new FakeElement({ left: 0, right: 13, top: 0, width: 13, height: 13 }, ''),
+    createElementNS: () => {
+      const el = new FakeElement({ left: 0, right: 15, top: 0, width: 15, height: 13 }, '');
+      el.attrs = {};
+      el.setAttribute = (k, v) => { el.attrs[k] = v; };
+      return el;
+    },
     elementsFromPoint: (x) => {
       if (x <= 202) return [sidebarScrollInner, sidebar, body];
       if (x <= 220) return [sidebar, body];
@@ -1103,8 +1118,29 @@ test('corner radius anchors to the main content edge next to the sidebar even wh
 
   syncCorner(false);
   assert.ok(cornerNode, 'corner overlay should be created');
-  assert.equal(cornerNode.style.left, '219px');
+  assert.equal(cornerNode.style.left, '217px');
   assert.equal(cornerNode.style.top, '-1px');
+  const svgNode = cornerNode.children[0];
+  assert.equal(svgNode.attrs.width, '15');
+  assert.equal(svgNode.attrs.viewBox, '-3 -1 15 13');
+  const seamStyle = appendedNodes.find((n) => n.id === 'abw-wrike-corner-seam-style');
+  assert.ok(seamStyle, 'corner seam stylesheet should be injected');
+  assert.match(seamStyle.textContent, /\.splitter__divider\s*\{[^}]*top:\s*12px\s*!important/);
+  assert.match(seamStyle.textContent, /html\.abw-modal-scrim-active[^}]*opacity:\s*0\s*!important/);
+
+  const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(appSource, /draggable=\{wrikeTabs\.length > 1\}/);
+  assert.match(appSource, /if \(wrikeTabsRef\.current\.length <= 1\)\s*\{\s*event\.preventDefault\(\);\s*return;/);
+  assert.match(appSource, /tabDropHandledRef\.current = true;/);
+  assert.match(appSource, /if \(screen === "wrike" && !handledDrop\)/);
+  assert.doesNotMatch(
+    appSource.slice(appSource.indexOf('async function showWrikeSplit('), appSource.indexOf('async function restoreWrikeView(')),
+    /if \(screenGenerationRef\.current !== gen\)\s*\{\s*await hideOnlyVisibleWrikeTabs/,
+  );
+  assert.doesNotMatch(
+    appSource.slice(appSource.indexOf('async function showWrike('), appSource.indexOf('async function showWrikeHome(')),
+    /if \(screenGenerationRef\.current !== gen\)\s*\{\s*await hideOnlyVisibleWrikeTabs/,
+  );
 });
 
 test('tinted modal backdrop scrims are neutralized without shifting the user sidebar theme color', () => {
