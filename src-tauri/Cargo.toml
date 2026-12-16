@@ -1,6 +1,6 @@
 [package]
 name = "abw"
-version = "0.1.107"
+version = "0.1.108"
 description = "ABW - a lightweight Better Wrike desktop client"
 authors = ["Harry Barnes"]
 edition = "2021"

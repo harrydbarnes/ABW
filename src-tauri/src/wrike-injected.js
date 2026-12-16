@@ -1618,14 +1618,69 @@
     return /download|attachment|filename|disposition/i.test(text) || abwSupportedFileName.test(text);
   };
   const abwFindSupportedFileName = (element) => {
-    for (let current = element; current && current !== document.body; current = current.parentElement) {
-      if (current.matches?.('wrike-attachments-common-list, [data-application="common-attachments-list"]')) {
+    const collectSpacedText = (node) => {
+      if (!(node instanceof Element)) return "";
+      const chunks = [];
+      const walk = (cur) => {
+        if (!cur) return;
+        if (cur.nodeType === 3) {
+          const v = String(cur.nodeValue || "").trim();
+          if (v) chunks.push(v);
+          return;
+        }
+        if (cur.shadowRoot) walk(cur.shadowRoot);
+        const kids = cur.childNodes?.length ? cur.childNodes : cur.children;
+        if (kids?.length) {
+          for (const ch of kids) walk(ch);
+        } else if (cur.textContent) {
+          const v = String(cur.textContent).trim();
+          if (v) chunks.push(v);
+        }
+      };
+      walk(node);
+      return chunks.join(" ").replace(/\s+/g, " ").trim();
+    };
+    const matchInText = (raw) => {
+      const text = String(raw || "").trim();
+      if (!text || text.length > 600) return "";
+      const match = text.match(abwSupportedFileName);
+      return match ? match[0].trim() : "";
+    };
+    const extractFromNode = (node) => {
+      if (!(node instanceof Element)) return "";
+      const namedChild = node.querySelector?.(
+        'wrike-attachments-filename, .icon-thumbnail__name, .proofing-header__file-name, [class*="filename" i], [class*="file-name" i]'
+      );
+      if (namedChild) {
+        const direct = matchInText(collectSpacedText(namedChild) || namedChild.textContent);
+        if (direct) return direct;
+      }
+      for (const attr of ["title", "aria-label", "data-tooltip", "alt"]) {
+        const hit = matchInText(node.getAttribute?.(attr));
+        if (hit) return hit;
+      }
+      if (typeof node.querySelectorAll === "function") {
+        for (const tagged of node.querySelectorAll("[title], [aria-label], [data-tooltip], [alt]")) {
+          for (const attr of ["title", "aria-label", "data-tooltip", "alt"]) {
+            const hit = matchInText(tagged.getAttribute?.(attr));
+            if (hit) return hit;
+          }
+        }
+      }
+      return matchInText(collectSpacedText(node)) || matchInText(node.textContent);
+    };
+    const containerBoundary =
+      'wrike-attachments-common-list, [data-application="common-attachments-list"], attachments, comment-card, updates-card';
+    for (
+      let current = element;
+      current && current !== document.body;
+      current = current.parentElement || current.getRootNode?.()?.host || null
+    ) {
+      if (current.matches?.(containerBoundary)) {
         break;
       }
-      const text = (current.textContent || "").trim();
-      if (text.length > 240) continue;
-      const match = text.match(abwSupportedFileName);
-      if (match) return match[0].trim();
+      const hit = extractFromNode(current);
+      if (hit) return hit;
     }
     return "";
   };
@@ -1902,6 +1957,9 @@
     const listRoot = attachmentItem.closest?.(
       'wrike-attachments-common-list, [data-application="common-attachments-list"]'
     );
+    if (!listRoot) {
+      return false;
+    }
     let current = attachmentItem;
     while (current && current !== document.body) {
       for (let prev = current.previousElementSibling; prev; prev = prev.previousElementSibling) {
@@ -1915,6 +1973,7 @@
         }
         if (
           !abwSupportedFileName.test(prevText) &&
+          !abwFindSupportedFileName(prev) &&
           abwForApprovalHeaderPattern.test(prevText)
         ) {
           return true;
@@ -1975,8 +2034,15 @@
       document.getElementById(btnId)?.remove();
       return;
     }
-    const headerSlice = String(activeRoot.textContent || "").slice(0, 800);
-    const matchedFileName = headerSlice.match(abwSupportedFileName)?.[0]?.trim() || "";
+    const headerRoot = activeRoot.querySelector?.('.proofing-viewer__header, header') || activeRoot;
+    const headerName =
+      activeRoot.querySelector?.('.proofing-header__file-name')?.textContent?.trim() || "";
+    const headerSlice = String(headerRoot.textContent || "").slice(0, 800);
+    const matchedFileName =
+      headerName.match(abwSupportedFileName)?.[0]?.trim() ||
+      abwFindSupportedFileName(headerRoot) ||
+      headerSlice.match(abwSupportedFileName)?.[0]?.trim() ||
+      "";
     const downloadCtrl = abwFindProofingDownloadControl(activeRoot);
     if (!matchedFileName || !downloadCtrl) {
       document.getElementById(btnId)?.remove();
@@ -2031,8 +2097,15 @@
           .reverse()[0];
         const currentDownload = currentRoot ? abwFindProofingDownloadControl(currentRoot) : null;
         if (!currentDownload) return;
+        const currentHeader =
+          currentRoot.querySelector?.('.proofing-viewer__header, header') || currentRoot;
+        const currentHeaderName =
+          currentRoot.querySelector?.('.proofing-header__file-name')?.textContent?.trim() || "";
         const currentName =
-          String(currentRoot.textContent || "").slice(0, 800).match(abwSupportedFileName)?.[0]?.trim() || "";
+          currentHeaderName.match(abwSupportedFileName)?.[0]?.trim() ||
+          abwFindSupportedFileName(currentHeader) ||
+          String(currentRoot.textContent || "").slice(0, 800).match(abwSupportedFileName)?.[0]?.trim() ||
+          "";
         abwCancelQueuedPreviewDownload();
         abwTriggerDownloadForPreview(currentDownload, currentName);
       });
@@ -2198,7 +2271,7 @@
     }
     const attachmentItem = abwFindInPath(
       elements,
-      "wrike-attachments-list-item, wrike-attachments-list-item-wrapper"
+      "wrike-attachments-list-item, wrike-attachments-list-item-wrapper, icon-thumbnail, attachment-panel"
     );
     const control = abwFindInPath(
       elements,
@@ -2232,7 +2305,10 @@
       return;
     }
     if (attachmentItem) {
-      const rawName = (attachmentItem.querySelector?.("wrike-attachments-filename")?.textContent || "").trim();
+      const nameEl = attachmentItem.querySelector?.(
+        'wrike-attachments-filename, .icon-thumbnail__name, [class*="filename" i], [class*="file-name" i]'
+      );
+      const rawName = (nameEl?.textContent || "").trim();
       const matchedName = rawName.match(abwSupportedFileName)?.[0]?.trim() || abwFindSupportedFileName(attachmentItem);
       if (matchedName) {
         if (abwShouldUseNativeImageViewer(matchedName) || abwIsApprovalAttachment(attachmentItem, target)) {

@@ -1544,4 +1544,257 @@ test('three-dots menu and explicit Download skip ABW preview and clear preview i
   assert.match(appSource, /hasRecentDownload/);
 });
 
+test('comment attachment icon-thumbnail cards and concatenated proofing headers trigger ABW preview reliably', () => {
+  const fnStart = source.indexOf('const abwSupportedFileName =');
+  const findStart = source.indexOf('const abwFindSupportedFileName =', fnStart);
+  const findEnd = source.indexOf('const abwNormalizeFileName =', findStart);
+  const approvalStart = source.indexOf('const abwFindAttachmentDownloadControl =', findEnd);
+  const approvalEnd = source.indexOf('const abwTriggerDownloadForPreview =', approvalStart);
+  const switchStart = source.indexOf('const abwFindProofingDownloadControl =', approvalEnd);
+  const switchEnd = source.indexOf('const abwScheduleProofingSwitchSync =', switchStart);
+  const handlerStart = source.indexOf('const abwEventPathElements =', switchEnd);
+  const handlerEnd = source.indexOf('const abwPatchWindowOpen =', handlerStart);
+  assert.ok(fnStart >= 0 && findStart > fnStart && findEnd > findStart);
+  assert.ok(approvalStart >= 0 && approvalEnd > approvalStart);
+  assert.ok(switchStart >= 0 && switchEnd > switchStart);
+  assert.ok(handlerStart >= 0 && handlerEnd > handlerStart);
+
+  class DomNode {
+    constructor({ tag = 'div', nodeType = 1, nodeValue = '', text = '', attrs = {}, children = [], rect = { top: 20, left: 400, right: 500, bottom: 50, width: 100, height: 30 } } = {}) {
+      this.tagName = nodeType === 1 ? tag.toUpperCase() : '';
+      this.nodeType = nodeType;
+      this.nodeValue = nodeValue;
+      this.id = attrs.id || '';
+      this.className = String(attrs.class || '');
+      this._text = text;
+      this.attrs = { ...attrs };
+      this.children = children;
+      this.childNodes = children;
+      this.parentElement = null;
+      this.previousElementSibling = null;
+      this.rect = rect;
+      this.style = {};
+      this.listeners = {};
+      for (let i = 0; i < children.length; i++) {
+        children[i].parentElement = this;
+        if (i > 0) children[i].previousElementSibling = children[i - 1];
+      }
+    }
+    get textContent() {
+      if (this.nodeType === 3) return this.nodeValue;
+      if (this.children.length) return this.children.map((c) => c.textContent).join('');
+      return this._text;
+    }
+    set textContent(v) {
+      this._text = String(v ?? '');
+    }
+    getAttribute(k) {
+      return k === 'class' ? (this.className || null) : (this.attrs[k] ?? null);
+    }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); }
+    getBoundingClientRect() { return this.rect; }
+    addEventListener(type, fn) { this.listeners[type] = fn; }
+    remove() { this.parentElement = null; }
+    append(...nodes) {
+      for (const n of nodes) {
+        this.children.push(n);
+        n.parentElement = this;
+      }
+    }
+    matches(sel) {
+      return sel.split(',').map((s) => s.trim()).some((part) => {
+        if (part === '#abw-proofing-switch-btn') return this.id === 'abw-proofing-switch-btn';
+        if (part.startsWith('.')) {
+          return this.className.split(/\s+/).includes(part.slice(1));
+        }
+        if (part === '[aria-haspopup]') return Boolean(this.attrs['aria-haspopup']);
+        if (part === '[aria-label="More options"]') return this.attrs['aria-label'] === 'More options';
+        const attrStar = part.match(/^\[([a-z0-9-]+)\*="([^"]+)"(?:\s+i)?\]$/i);
+        if (attrStar) {
+          return String(this.getAttribute(attrStar[1]) || '').toLowerCase().includes(attrStar[2].toLowerCase());
+        }
+        const attrExact = part.match(/^([a-z0-9_-]*)\[([a-z0-9-]+)="([^"]+)"\]$/i);
+        if (attrExact) {
+          const [, tagPart, attrName, attrVal] = attrExact;
+          if (tagPart && this.tagName !== tagPart.toUpperCase()) return false;
+          return this.getAttribute(attrName) === attrVal;
+        }
+        const roleMatch = part.match(/^\[role="([^"]+)"\]$/);
+        if (roleMatch) return this.attrs.role === roleMatch[1];
+        if (part.startsWith('[')) {
+          const bareAttr = part.slice(1, -1);
+          return this.hasAttribute(bareAttr);
+        }
+        return this.tagName === part.toUpperCase();
+      });
+    }
+    closest(sel) {
+      for (let cur = this; cur; cur = cur.parentElement) {
+        if (cur.matches(sel)) return cur;
+      }
+      return null;
+    }
+    querySelector(sel) {
+      for (const ch of this.children) {
+        if (ch.nodeType === 1 && ch.matches(sel)) return ch;
+        const nested = ch.querySelector?.(sel);
+        if (nested) return nested;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      for (const ch of this.children) {
+        if (ch.nodeType === 1 && ch.matches(sel)) out.push(ch);
+        if (ch.querySelectorAll) out.push(...ch.querySelectorAll(sel));
+      }
+      return out;
+    }
+  }
+
+  const iconSvg = new DomNode({ tag: 'wrike-attachment-icon' });
+  const nameSpan = new DomNode({
+    tag: 'span',
+    attrs: { class: 'icon-thumbnail__name' },
+    children: [new DomNode({ nodeType: 3, nodeValue: 'Le Shuttle Paid Social Q125 - Jan - UK-14.xlsx' })],
+  });
+  const extSpan = new DomNode({
+    tag: 'span',
+    attrs: { class: 'icon-thumbnail__extension' },
+    children: [new DomNode({ nodeType: 3, nodeValue: 'XLSX' })],
+  });
+  const thumbLink = new DomNode({
+    tag: 'a',
+    attrs: {
+      class: 'icon-thumbnail__link',
+      href: 'https://storage-gcp.app-eu.wrike.com/filemeta/boxpdfpreview/F826705176.A3128883',
+    },
+    children: [iconSvg, nameSpan, extSpan],
+  });
+  const attachmentPanel = new DomNode({ tag: 'attachment-panel', children: [thumbLink] });
+  const moreBtn = new DomNode({ tag: 'button', attrs: { 'aria-label': 'More options' } });
+  const menuHost = new DomNode({ tag: 'attachment-menu-button', children: [moreBtn] });
+  const iconThumbnail = new DomNode({ tag: 'icon-thumbnail', children: [attachmentPanel, menuHost] });
+  const attachmentsWrap = new DomNode({ tag: 'attachments', children: [iconThumbnail] });
+  const priorApprovalComment = new DomNode({
+    tag: 'comment-card',
+    text: 'Approval',
+  });
+  const targetComment = new DomNode({
+    tag: 'comment-card',
+    children: [attachmentsWrap],
+  });
+
+  const proofHeaderFile = new DomNode({
+    tag: 'div',
+    attrs: { class: 'proofing-header__file-name' },
+    children: [new DomNode({ nodeType: 3, nodeValue: 'Le Shuttle Paid Social Q125 - Jan - UK-14.xlsx' })],
+  });
+  const proofWarningTag = new DomNode({
+    tag: 'wrike-tag',
+    children: [new DomNode({ nodeType: 3, nodeValue: 'Preview may show incorrect info' })],
+  });
+  const proofDlBtn = new DomNode({
+    tag: 'button',
+    attrs: { 'aria-label': 'Download' },
+    rect: { top: 12, left: 980, right: 1004, bottom: 36, width: 24, height: 24 },
+  });
+  const proofCloseBtn = new DomNode({
+    tag: 'button',
+    attrs: { 'data-application': 'proofing-header-close' },
+    rect: { top: 12, left: 1060, right: 1084, bottom: 36, width: 24, height: 24 },
+  });
+  const proofHeader = new DomNode({
+    tag: 'header',
+    attrs: { class: 'proofing-viewer__header proofing-header' },
+    children: [proofHeaderFile, proofWarningTag, proofDlBtn, proofCloseBtn],
+  });
+  const proofViewer = new DomNode({
+    tag: 'wrike-proofing-app',
+    children: [proofHeader],
+  });
+
+  const head = new DomNode({ tag: 'head' });
+  const body = new DomNode({
+    tag: 'body',
+    children: [priorApprovalComment, targetComment, proofViewer],
+  });
+  const created = [];
+  const doc = {
+    hidden: false,
+    head,
+    body,
+    documentElement: { clientWidth: 1200, clientHeight: 800 },
+    getElementById: (id) => created.find((n) => n.id === id) || null,
+    createElement: (tag) => {
+      const n = new DomNode({ tag });
+      created.push(n);
+      return n;
+    },
+    querySelectorAll: (sel) => (sel.includes('wrike-proofing-app') ? [proofViewer] : []),
+  };
+  const win = {
+    innerWidth: 1200,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    getComputedStyle: () => ({ visibility: 'visible', display: 'block' }),
+  };
+
+  const queuedFiles = [];
+  let cancelled = 0;
+  const setupCode = [
+    source.slice(fnStart, findEnd),
+    source.slice(approvalStart, approvalEnd),
+    source.slice(switchStart, switchEnd),
+    source.slice(handlerStart, handlerEnd),
+  ].join('\n');
+
+  const api = new Function(
+    'window', 'document', 'Element', 'abwAutoDownload', 'abwIsWrikeHost', 'abwIsTopFrame',
+    'abwProofingViewerSelector', 'abwScheduleThemeDetect', 'abwShowPreviewLoading',
+    'abwMarkPreviewIntent', 'abwClearPreviewIntent',
+    'abwCancelQueuedPreviewDownload', 'abwQueuePreviewDownload',
+    `let abwExpectingDownloadUntil = 0; ${setupCode}; return { abwFindSupportedFileName, abwIsApprovalAttachment, abwSyncProofingSwitchButton, abwKeepDownloadsInWebview };`
+  )(
+    win, doc, DomNode, false, () => true, true,
+    'wrike-proofing-app, proofing-viewer, [data-application="proofing-dialog-content"]',
+    () => {}, () => {}, () => {}, () => {},
+    () => { cancelled += 1; }, (name) => { queuedFiles.push(name); }
+  );
+
+  // Even though thumbLink.textContent concatenates ".xlsxXLSX", spaced traversal + name selector extracts cleanly
+  assert.equal(thumbLink.textContent, 'Le Shuttle Paid Social Q125 - Jan - UK-14.xlsxXLSX');
+  assert.equal(api.abwFindSupportedFileName(iconSvg), 'Le Shuttle Paid Social Q125 - Jan - UK-14.xlsx');
+  assert.equal(api.abwIsApprovalAttachment(iconThumbnail, iconSvg), false);
+
+  // Proofing viewer header concatenates ".xlsxPreview may show incorrect info", yet switch button still mounts
+  assert.equal(proofHeader.textContent, 'Le Shuttle Paid Social Q125 - Jan - UK-14.xlsxPreview may show incorrect info');
+  api.abwSyncProofingSwitchButton();
+  assert.ok(doc.getElementById('abw-proofing-switch-btn'));
+
+  // Clicking the Excel card in comment queues ABW preview; clicking More options cancels it
+  api.abwKeepDownloadsInWebview({
+    isTrusted: true,
+    target: iconSvg,
+    composedPath: () => [iconSvg, thumbLink, attachmentPanel, iconThumbnail, attachmentsWrap, targetComment, body],
+    preventDefault() {},
+    stopPropagation() {},
+    stopImmediatePropagation() {},
+  });
+  assert.deepEqual(queuedFiles, ['Le Shuttle Paid Social Q125 - Jan - UK-14.xlsx']);
+
+  api.abwKeepDownloadsInWebview({
+    isTrusted: true,
+    target: moreBtn,
+    composedPath: () => [moreBtn, menuHost, iconThumbnail, attachmentsWrap, targetComment, body],
+    preventDefault() {},
+    stopPropagation() {},
+    stopImmediatePropagation() {},
+  });
+  assert.equal(cancelled, 1);
+});
+
+
 
