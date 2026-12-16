@@ -32,8 +32,14 @@ FunctionEnd
     InitPluginsDir
     SetOutPath "$PLUGINSDIR"
     File /oname=stop-native-po-host.ps1 "${ABW_INSTALLER_ASSETS}\stop-native-po-host.ps1"
-    nsExec::ExecToLog /TIMEOUT=12000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "$PLUGINSDIR\stop-native-po-host.ps1" -InstallDirectory "$INSTDIR"'
-    Pop $R0
+    IfFileExists "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" 0 abw_preinstall_sysdir_ps
+      nsExec::ExecToLog /TIMEOUT=12000 '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-native-po-host.ps1" -InstallDirectory "$INSTDIR"'
+      Pop $R0
+      Goto abw_preinstall_host_after
+    abw_preinstall_sysdir_ps:
+      nsExec::ExecToLog /TIMEOUT=12000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-native-po-host.ps1" -InstallDirectory "$INSTDIR"'
+      Pop $R0
+    abw_preinstall_host_after:
     SetOutPath "$INSTDIR"
   abw_preinstall_host_done:
 !macroend
@@ -68,6 +74,10 @@ FunctionEnd
   WriteRegStr HKCU "Software\Classes\wrikeapp" "URL Protocol" ""
   WriteRegStr HKCU "Software\Classes\wrikeapp\DefaultIcon" "" "$INSTDIR\ABW.exe,0"
   WriteRegStr HKCU "Software\Classes\wrikeapp\shell\open\command" "" '"$INSTDIR\ABW.exe" "%1"'
+  IfFileExists "$LOCALAPPDATA\ABW\po-check\native-host.json.updating" 0 abw_postinstall_host_done
+    Delete "$LOCALAPPDATA\ABW\po-check\native-host.json"
+    Rename "$LOCALAPPDATA\ABW\po-check\native-host.json.updating" "$LOCALAPPDATA\ABW\po-check\native-host.json"
+  abw_postinstall_host_done:
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
@@ -77,6 +87,7 @@ FunctionEnd
     DeleteRegKey HKCU "Software\Classes\wrikeapp"
     DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\net.insidemedia.abw.po_check"
     Delete "$LOCALAPPDATA\ABW\po-check\native-host.json"
+    Delete "$LOCALAPPDATA\ABW\po-check\native-host.json.updating"
     Delete "$LOCALAPPDATA\ABW\po-check\declined-chrome-extension"
   abw_uninstall_done:
 !macroend

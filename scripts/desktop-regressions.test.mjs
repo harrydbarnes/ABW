@@ -238,6 +238,15 @@ test('installer hooks guard startup prompt during passive/update installs and cl
   assert.match(hooks, /StrCmp \$UpdateMode 1 abw_startup_apply/);
   assert.match(hooks, /StrCmp \$PassiveMode 1 abw_startup_apply/);
   assert.match(hooks, /DeleteRegKey HKCU "\$\{ABW_PREF_KEY\}"/);
+  assert.match(hooks, /Sysnative\\WindowsPowerShell\\v1\.0\\powershell\.exe/);
+  assert.match(hooks, /Rename "\$LOCALAPPDATA\\ABW\\po-check\\native-host\.json\.updating" "\$LOCALAPPDATA\\ABW\\po-check\\native-host\.json"/);
+  assert.match(hooks, /Delete "\$LOCALAPPDATA\\ABW\\po-check\\native-host\.json\.updating"/);
+
+  const stopHost = readFileSync(new URL('../src-tauri/assets/stop-native-po-host.ps1', import.meta.url), 'utf8');
+  assert.doesNotMatch(stopHost, /\$process\.Path/);
+  assert.match(stopHost, /\$_\.ExecutablePath/);
+  assert.match(stopHost, /native-host\.json\.updating/);
+  assert.match(stopHost, /Stop-Process -Id \$hostProcess\.ProcessId -Force/);
 });
 
 test('nested Inbox scans still send unread, clear, and unread when the badge moves to another sidebar', () => {

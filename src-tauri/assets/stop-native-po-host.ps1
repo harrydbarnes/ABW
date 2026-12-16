@@ -1,20 +1,32 @@
 param([Parameter(Mandatory)][string] $InstallDirectory)
 
 $ErrorActionPreference = 'Stop'
-$target = Join-Path ([IO.Path]::GetFullPath($InstallDirectory)) 'abw.exe'
-for ($attempt = 0; $attempt -lt 3; $attempt++) {
-    $hosts = @(Get-CimInstance Win32_Process -Filter "Name='abw.exe'" | Where-Object {
-        $_.ExecutablePath -eq $target -and $_.CommandLine -match '(?:^|\s)"?chrome-extension://[a-p]{32}/?(?:"|\s|$)'
+$target = [IO.Path]::GetFullPath((Join-Path $InstallDirectory 'abw.exe'))
+if ($env:LOCALAPPDATA) {
+    $poCheckDir = Join-Path $env:LOCALAPPDATA 'ABW\po-check'
+    $manifest = Join-Path $poCheckDir 'native-host.json'
+    $backup = Join-Path $poCheckDir 'native-host.json.updating'
+    if (Test-Path -LiteralPath $manifest) {
+        Move-Item -LiteralPath $manifest -Destination $backup -Force -ErrorAction SilentlyContinue
+    }
+}
+for ($attempt = 0; $attempt -lt 5; $attempt++) {
+    $hosts = @(Get-CimInstance Win32_Process -Filter "Name='abw.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $_.ExecutablePath -and
+        [string]::Equals([IO.Path]::GetFullPath($_.ExecutablePath), $target, [StringComparison]::OrdinalIgnoreCase) -and
+        $_.CommandLine -match '(?:^|\s)"?chrome-extension://[a-p]{32}/?(?:"|\s|$)'
     })
-    if ($hosts.Count -eq 0) { exit 0 }
+    if ($hosts.Count -eq 0) {
+        if ($attempt -gt 0) { Start-Sleep -Milliseconds 150 }
+        exit 0
+    }
     foreach ($hostProcess in $hosts) {
         $process = Get-Process -Id $hostProcess.ProcessId -ErrorAction SilentlyContinue
-        if ($process -and $process.Path -eq $target -and
-            [Math]::Abs(($process.StartTime - $hostProcess.CreationDate).TotalMilliseconds) -lt 1) {
-            Stop-Process -InputObject $process -ErrorAction Stop
-            [void] $process.WaitForExit(1000)
+        if ($process -and [Math]::Abs(($process.StartTime - $hostProcess.CreationDate).TotalMilliseconds) -lt 50) {
+            Stop-Process -Id $hostProcess.ProcessId -Force -ErrorAction SilentlyContinue
+            [void] $process.WaitForExit(2000)
         }
     }
-    # Let setup replace the binary before the extension reconnects.
+    Start-Sleep -Milliseconds 150
 }
 exit 1
